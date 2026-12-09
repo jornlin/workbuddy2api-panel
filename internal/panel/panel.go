@@ -231,6 +231,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/import", p.withAuth(p.importAccounts))
 	p.mux.HandleFunc("POST /panel/api/import/cockpit", p.withAuth(p.importAccounts)) // 旧路径，外部脚本可能还在用
 	p.mux.HandleFunc("POST /panel/api/accounts/export", p.withAuth(p.accountsExport))
+	p.mux.HandleFunc("GET /panel/api/accounts/export/count", p.withAuth(p.accountsExportCount))
+	p.mux.HandleFunc("POST /panel/api/accounts/migrate", p.withAuth(p.accountsMigrate))
 	p.mux.HandleFunc("POST /panel/api/accounts/batch", p.withAuth(p.accountsBatch))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/revive", p.withAuth(p.accountAction("revive")))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/disable", p.withAuth(p.accountAction("disable")))
