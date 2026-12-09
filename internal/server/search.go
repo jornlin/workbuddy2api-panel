@@ -266,11 +266,11 @@ func (h *Handler) runSearch(ctx context.Context, q upstream.SearchQuery, model s
 }
 
 // searchStop 换号也没用的上游错误，不罚号、不再换号，带上游原文回给客户端：请求本身的问题（11101、
-// 11128 这类拦截）回 400；上游这一路满了（6021，以及排进队的 6020，搜索不排队）回 503。其余返回 nil。
+// 11133、11128 这类拦截）回 400；上游这一路满了（6021，以及排进队的 6020，搜索不排队）回 503。其余返回 nil。
 func (h *Handler) searchStop(ue *upstream.Error) *searchFailure {
 	status, code := http.StatusBadRequest, "invalid_request"
 	switch ue.Kind {
-	case upstream.ErrBadParams, upstream.ErrContentBlocked, upstream.ErrPromptTooLong, upstream.ErrImageInvalid:
+	case upstream.ErrBadParams, upstream.ErrModelParamInvalid, upstream.ErrContentBlocked, upstream.ErrPromptTooLong, upstream.ErrImageInvalid:
 	case upstream.ErrUpstreamBusy, upstream.ErrQueueWaiting:
 		status, code = http.StatusServiceUnavailable, "upstream_busy"
 	default:

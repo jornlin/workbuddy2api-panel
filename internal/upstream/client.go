@@ -51,6 +51,7 @@ const (
 	ErrUpstreamBusy                  // 6021 容量排队满（渠道级，不是账号问题）→ 不罚号、不轮转，末端 503 + upstream_busy
 	ErrQueueWaiting                  // 6020 排进容量队列了 → 不罚号、不换号，在这个号上排队到号后重发；不等了才回 503
 	ErrQueueUserLimit                // 6022 这个号排队的数量到上限 → 不罚号，换号
+	ErrModelParamInvalid             // 11133「模型参数不符合当前模型要求」→ 请求级错误：不罚号、不轮转，末端 400 透传原文
 	ErrClient                        // 其他 4xx / 业务错误
 )
 
@@ -84,6 +85,8 @@ func (k ErrKind) String() string {
 		return "queue_waiting"
 	case ErrQueueUserLimit:
 		return "queue_user_limit"
+	case ErrModelParamInvalid:
+		return "model_param_invalid"
 	case ErrAccountFault:
 		return "account_fault"
 	case ErrClient:
@@ -516,6 +519,7 @@ func ParseRateReset(body string) (time.Time, bool) {
 //     ErrAccountFault，按模型限额（6000–6008）、模型繁忙（14003）、会话太多（10105）归
 //     ErrSoftRate，容量排队满（6021）归 ErrUpstreamBusy，排进队了（6020）归 ErrQueueWaiting，
 //     排队数到上限（6022）归 ErrQueueUserLimit。只认结构化业务码，不靠可能跨计费/限流两界的文案猜测。
+//     11133（模型参数不符合模型要求）是请求级错误，归第 12 层兜底前的 ErrModelParamInvalid。
 //  5. status==429 —— 限流状态码兜底（先于 hardMarkers）：429 body 高频携带
 //     "quota exceeded"/"额度不足" 等跨计费/限流两界的措辞，hardMarkers 先判会把
 //     限流误归 ErrHardCredit 硬冷却到次日 04:00，白扔号约 12h。状态码是比关键词
@@ -644,6 +648,13 @@ func Classify(status int, body string) ErrKind {
 		// 11102（ErrModelBlocked）的理由，那里已有 (账号,模型) 负缓存避让。
 		if strings.Contains(body, badParamsMarkerMsg) || strings.Contains(body, badParamsMarkerCode) {
 			return ErrBadParams
+		}
+		// 11133 model_param_invalid：上游按「模型要求」拒掉参数（max_tokens 过小、档位不支持、
+		// 模型不支持图片等）。同 body 换任何号结果相同——2026-12-07 19:07 一批请求在 3 个不同号上
+		// 全部得到同一 11133，轮转只把上游请求放大 3 倍，还让健康号累积连败。与 11101 同口径：
+		// 不罚号、不轮转，末端 400 透传原文，让客户端改请求而不是等重试。
+		if isModelParamInvalid(body) {
+			return ErrModelParamInvalid
 		}
 		return ErrClient
 	}

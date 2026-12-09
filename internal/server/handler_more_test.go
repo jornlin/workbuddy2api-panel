@@ -396,7 +396,7 @@ func TestApplyErrorPolicyKinds(t *testing.T) {
 
 	t.Run("内容/参数/超长/图片零动作", func(t *testing.T) {
 		for _, kind := range []upstream.ErrKind{
-			upstream.ErrContentBlocked, upstream.ErrBadParams,
+			upstream.ErrContentBlocked, upstream.ErrBadParams, upstream.ErrModelParamInvalid,
 			upstream.ErrPromptTooLong, upstream.ErrImageInvalid,
 		} {
 			h, p := policyFixture(t)

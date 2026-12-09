@@ -172,6 +172,36 @@ func TestChatBadParamsFailsFastWithoutPenalty(t *testing.T) {
 	}
 }
 
+// TestChatModelParamInvalidFailsFast 上游 400 + code 11133（模型参数不符合模型要求）是请求级
+// 错误：同一 body 换任何号结果相同（2026-12-07 19:07 一批请求在 3 个不同号上全得到 11133）。
+// 不轮转、不罚号，直接 400 透传上游原文。
+func TestChatModelParamInvalidFailsFast(t *testing.T) {
+	calls := map[string]int{}
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		calls[authz]++
+		return 400, `{"code":11133,"msg":"Invalid request parameters","extError":{"code":"400001","message":"the request parameters were rejected by the model provider"}}`, false
+	})
+	p := testPoolWith(
+		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
+	)
+	p.SetCredits("bad", 2000, 0) // 确定性源 r=0 → 先选 bad
+	p.SetCredits("good", 1000, 0)
+	h := NewHandler(Config{Pool: p, Upstream: up})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code=%d body=%s (want 400: model_param_invalid must not rotate)", rec.Code, rec.Body)
+	}
+	if calls["Bearer at-bad"] != 1 || calls["Bearer at-good"] != 0 {
+		t.Errorf("calls=%v want bad 1 次、good 0 次（零轮转）", calls)
+	}
+	st, _ := p.Status("bad")
+	if st.Cooling || st.Disabled || st.ErrTotal != 0 || st.ConsecutiveFails != 0 {
+		t.Errorf("ErrModelParamInvalid must not penalize account: %+v", st)
+	}
+}
+
 // TestChatQueueFullFailsFastWithoutPenalty 上游 429 + code 6021（容量排队满）是渠道级的，
 // **不是账号问题**（上游 linguo2625469 2026-10-15 实测：按限流逐号软冷却，2 秒内整池健康号
 // 全被冷却）。端到端断言：不轮转（只打一次上游）、直接回 503 + upstream_busy（可重试语义）、

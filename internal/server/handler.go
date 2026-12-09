@@ -1430,6 +1430,23 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.outcome = reqlog.OutcomeHTTPError
 				return
 			}
+			// 11133「模型参数不符合当前模型要求」：与 11101 同一哲学。这是请求与模型不匹配
+			// （max_tokens 过小、档位不支持、模型不支持图片等），同一 body 换任何号结果相同
+			// ——2026-12-07 19:07 一批请求在 3 个不同号上全得到 11133。轮转只会把无效请求
+			// 放大 MaxRotate 倍、给健康号喂连败，末端还会伪装成 503「号不可用」。立即 400 透传。
+			if kind == upstream.ErrModelParamInvalid {
+				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				fail(acct.UID)
+				msg := string(respBody)
+				if strings.TrimSpace(msg) == "" {
+					msg = "request parameters do not meet the current model requirements"
+				}
+				writeOpenAIErrorHint(w, http.StatusBadRequest, "model_param_invalid", msg,
+					h.hintOf(upstream.ErrModelParamInvalid, string(respBody), bareModel, reqHasImage, uerr))
+				st.status = http.StatusBadRequest
+				st.outcome = reqlog.OutcomeHTTPError
+				return
+			}
 			// 6021 容量排队满：**不罚号不轮转**，立即透传上游原文回客户端（503 +
 			// upstream_busy）。整条渠道排满了，换任何账号都撞同一堵墙——按限流处置会
 			// 逐号软冷却（上游 linguo2625469 2026-10-15 实测 2 秒内整池健康号全被冷却），
@@ -2016,7 +2033,7 @@ func isUpstreamTimeout(err error, clientGone bool) bool {
 //   - ErrNotFound → Cooldown(CoolSoft, notFoundCooldown 固定 60s)：短冷却防雪崩。
 //   - ErrSessionDead → Disable：session 死亡，永久禁用（需人工重登）。
 //   - ErrContentBlocked → 不罚账号；passthrough 首遇触发降级重试，最终仍拦则回 400。
-//   - ErrBadParams → 不罚账号，且与 ErrPromptTooLong/ErrImageInvalid 同待遇：
+//   - ErrBadParams / ErrModelParamInvalid → 不罚账号，且与 ErrPromptTooLong/ErrImageInvalid 同待遇：
 //     调用方在轮转循环内即刻 400 透传原文终止（换号必然同样失败）。
 //   - ErrPromptTooLong → 11115：请求的问题不是账号的问题。零动作（不冷却/不熔断/
 //     不 NoteError、不喂连败），chatCompletions 已直接透传原文返回不轮转。
@@ -2152,6 +2169,9 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		// 不罚账号（无冷却/熔断/NoteError，同 ErrContentBlocked 待遇）；chatCompletions
 		// 已 fail-fast 400 透传原文、终止轮转——「换号可能有不同模型权限」属 11102
 		// （ErrModelBlocked）的分类域，与本类无关。
+	case upstream.ErrModelParamInvalid:
+		// 11133 模型参数无效：请求与模型不匹配，不是账号的问题。零动作（不冷却/不熔断/
+		// 不喂连败）；chatCompletions 已 fail-fast 400 透传原文、终止轮转——该分支只为文档完备。
 	case upstream.ErrUpstreamBusy:
 		// 6021 容量排队满：账号余额健康、未限流、session 未死，换号也撞同一堵墙。
 		// 零动作（不冷却/不熔断/不 NoteError/不喂连败，同 ErrContentBlocked 待遇）；
