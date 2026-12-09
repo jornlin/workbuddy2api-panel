@@ -513,7 +513,9 @@ func TestImportExportProxy(t *testing.T) {
 		autoWantCode(t, rec, http.StatusNotFound)
 		rec = postImport(t, dst, batch, dp)
 		autoWantCode(t, rec, 200)
-		if out := autoDecode(t, rec); out["imported"] != float64(2) || out["notes"] != nil {
+		// 假上游对刷新一律回 400：刷新被拒 → 判不可用 → 禁用；绑定关系与凭证落盘不受验证结论影响。
+		out := autoDecode(t, rec)
+		if out["imported"] != float64(2) || out["disabled"] != float64(2) {
 			t.Fatalf("导入结果: %v", out)
 		}
 		v := reg.View()
@@ -559,8 +561,10 @@ func TestImportExportProxy(t *testing.T) {
 		rec := postImport(t, dst, one, "")
 		autoWantCode(t, rec, 200)
 		out := autoDecode(t, rec)
+		// 「只许走代理」且没绑代理：验证不去打上游（门禁会拦）→ 未知 → 暂不服务、不暂停惩罚。
 		notes, _ := out["notes"].([]any)
-		if out["imported"] != float64(1) || len(notes) != 1 || !strings.Contains(fmt.Sprint(notes[0]), "uid=a2: 先不签到，没绑代理") {
+		if out["imported"] != float64(1) || out["unknown"] != float64(1) || len(notes) != 1 ||
+			!strings.Contains(fmt.Sprint(notes[0]), "代理暂不可用") {
 			t.Fatalf("导入结果: %v", out)
 		}
 	})

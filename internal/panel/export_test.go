@@ -33,10 +33,12 @@ func newIOPanel(t *testing.T, auths ...*auth.Auth) (*Panel, string) {
 	for _, a := range auths {
 		p.Add(a)
 	}
+	// 底层仍是「未登记即 400」的假上游；导入验证需要刷新令牌，外面再套一层刷新端点应答。
+	base := rtFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":400}`))}, nil
+	})
 	up := &upstream.Client{
-		HTTP: &http.Client{Transport: rtFunc(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":400}`))}, nil
-		})},
+		HTTP:          &http.Client{Transport: importVerifyRefreshRT{base: base}},
 		ChatBaseCN:    "https://fake.example",
 		BillingBaseCN: "https://fake.example",
 	}

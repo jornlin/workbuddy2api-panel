@@ -97,6 +97,7 @@ func TestImportInputErrors(t *testing.T) {
 func TestImportCNBranches(t *testing.T) {
 	t.Run("成功导入并刷新余额", func(t *testing.T) {
 		p, up, dir := newLoginPanel(t)
+		withImportRefreshStubbing(t, p, up, "u-imp", "导入号")
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoOK(autoEnvelope("{}")))
 		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(88, 100)))
 		item := `{"auth":{"accessToken":"at-imp","refreshToken":"rt-imp","domain":"www.codebuddy.cn"},` +
@@ -145,6 +146,7 @@ func TestImportGlobalBranches(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(oldLog) })
 
 	p, up, _ := newLoginPanel(t)
+	withImportRefreshStubbing(t, p, up, "u-imp-g", "国际导入")
 	up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":200}`))
 	// 试用改走官网网页形状（webBase 国际版固定 www.workbuddy.ai，带 X-Client-Platform: web）。
 	up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoOK(autoEnvelope("{}")))
@@ -155,11 +157,14 @@ func TestImportGlobalBranches(t *testing.T) {
 	if resp["imported"] != float64(1) {
 		t.Fatalf("导入结果不对: %v", resp)
 	}
+	if resp["enabled"] != float64(1) {
+		t.Fatalf("导入验证应为可用: %v", resp)
+	}
 	text := logs.String()
-	if !strings.Contains(text, "注册激活 uid=u-imp-g 完成") {
+	if !strings.Contains(text, "import global 注册激活 国际导入(u-imp-g) 完成") {
 		t.Fatalf("缺少注册激活成功日志: %q", text)
 	}
-	if !strings.Contains(text, "trial uid=u-imp-g 已领") {
+	if !strings.Contains(text, "import global trial 国际导入(u-imp-g) 已领") {
 		t.Fatalf("缺少 trial 已领日志: %q", text)
 	}
 	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, resourcePathGlobal, "")); got != 1 {
