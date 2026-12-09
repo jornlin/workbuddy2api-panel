@@ -202,6 +202,53 @@ func TestChatModelParamInvalidFailsFast(t *testing.T) {
 	}
 }
 
+// TestChatRotationSkipsCoolingAccounts 轮转第 2 轮起不再走「全冷却兜底」（不连外网：
+// 直接用池状态构造轮转中途的样子）。
+//
+//	号 a：第 1 轮回 502 → 熔断计数 1，再连败一轮进降权（degradeUntil = now+1m，最早解冻）；
+//	号 b：当前在软冷却 60s。
+//
+// 两号都已 tried。旧行为下第 2 轮借兜底把 a 拉回来重打（罚完再打，后续失败把 a 推向 3 次
+// 熔断、整池抬进长冷却）；现在第 2 轮起只挑 healthy 号，直接如实耗尽轮转。断言 a 恰好被打
+// 2 次（第 1 轮正常轮换 1 次 + 第 2 轮借兜底拉回 1 次），b 不被选中。
+func TestChatRotationSkipsCoolingAccounts(t *testing.T) {
+	calls := map[string]int{}
+	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
+		calls[authz]++
+		return 502, `bad gateway`, false
+	})
+	up.HTTP.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls[r.Header.Get("Authorization")]++
+		return &http.Response{
+			StatusCode: 502,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`bad gateway`)),
+		}, nil
+	})
+	p := testPoolWith(
+		&auth.Auth{UID: "a", AccessToken: "at-a", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "b", AccessToken: "at-b", ExpiresAt: 9999999999},
+	)
+	p.SetCredits("a", 2000, 0) // 确定性源 r=0 → 第 1 轮先选 a
+	p.SetCredits("b", 1000, 0)
+	// 构造「第 1 轮 a 已失败」的池状态：熔断计数 1 + 连败降权（最早解冻）；b 软冷却。
+	p.NoteError("a")
+	p.NoteFailures("a")
+	p.Cooldown("b", pool.CoolSoft, time.Minute, "waf 403 block")
+	h := NewHandler(Config{Pool: p, Upstream: up, MaxRotate: 2})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
+	if rec.Code == http.StatusOK {
+		t.Fatalf("code=200 body=%s（上游一直失败，不应成功）", rec.Body)
+	}
+	if got := calls["Bearer at-a"]; got > 1 {
+		t.Errorf("a 被打 %d 次，want 1：被罚进冷却/降权的号不得借全冷却兜底在第 2 轮被拉回来重打", got)
+	}
+	if got := calls["Bearer at-b"]; got != 0 {
+		t.Errorf("b 被打 %d 次，want 0：软冷却中的号不应被选中", got)
+	}
+}
+
 // TestChatQueueFullFailsFastWithoutPenalty 上游 429 + code 6021（容量排队满）是渠道级的，
 // **不是账号问题**（上游 linguo2625469 2026-10-15 实测：按限流逐号软冷却，2 秒内整池健康号
 // 全被冷却）。端到端断言：不轮转（只打一次上游）、直接回 503 + upstream_busy（可重试语义）、

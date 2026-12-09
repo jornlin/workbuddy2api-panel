@@ -1131,9 +1131,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				acct = h.cfg.Pool.PickExcludingForRealm(skip, bareModel, realm)
 			}
 		}
-		if acct == nil {
-			// 全池兜底：模型感知 + realm 感知选号（6004 模型级冷却豁免 + 跨域过滤）。
+		// 全池兜底：模型感知 + realm 感知选号（6004 模型级冷却豁免 + 跨域过滤）。
+		// 冷却兜底（选「最早解冻的冷却号」）只在第 1 轮允许：第 2 轮起本轮已有号失败过，
+		// 冷却里的号要么刚被这一请求罚进去、要么本来就在冷却，借兜底把它拉回来重打等于
+		// 罚完再打（熔断计数被推到阈值、整个池抬进长冷却）。轮转只在剩余 healthy 号里挑，
+		// 挑不到就如实耗尽轮转，交给末端错误。
+		if acct == nil && i == 0 {
 			acct = h.cfg.Pool.PickExcludingForRealm(tried, bareModel, realm)
+		} else if acct == nil {
+			acct = h.cfg.Pool.PickExcludingForRealmHealthy(tried, bareModel, realm)
 		}
 		if acct == nil && h.waitSlot(r.Context(), slotFreed, &slot, tried, bareModel, realm) {
 			// 能接这个请求的号在途都满了，等到有号放出名额（或到了重看的时刻）：再选一次，不算换号。
