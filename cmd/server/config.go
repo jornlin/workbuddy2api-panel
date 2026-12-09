@@ -164,6 +164,14 @@ type Config struct {
 		// （见 scheduler/liveness.go）。余额不足、风控、禁用、暂停选号的号不测。
 		LivenessEnabled bool `json:"liveness_enabled"` // 缺省 true；false = 关闭
 		LivenessMinutes int  `json:"liveness_minutes"` // 缺省 30；<=0 回落 30
+
+		// set 记录配置里**显式出现**过的开关键。
+		//
+		// 这些开关的语义是「缺省 true、显式 false 才关」，但 bool 无法区分「写了 false」与
+		// 「没写」。原先靠 Default() 预置 true 再让 JSON 覆盖，看起来可行；实际 Load 先取
+		// Default()、再在 normalize 里回落 true，显式 false 被归一化吞掉，「关闭」永远无效。
+		// 这里在解码时记下出现过的键，normalize 只给没出现的键补 true。
+		set map[string]bool `json:"-"`
 	} `json:"schedule"`
 
 	Global struct {
@@ -361,17 +369,12 @@ func Default() *Config {
 	c.Schedule.KeepaliveHours = []int{22}
 	c.Schedule.BlackcatHours = []int{23}
 	c.Schedule.GrowthHours = []int{1}
-	// 开关「缺省 true」靠这几行实现：Load 先取 Default() 再 json.Unmarshal 覆盖，
-	// 键缺席（或为 null）时字段原样保留 true，只有显式 false 才关。
-	c.Schedule.CheckinEnabled = true
-	c.Schedule.GrowthEnabled = true
-	c.Schedule.TravelEnabled = true
-	c.Schedule.ActivityEnabled = true
-	c.Schedule.KeepaliveEnabled = true
-	c.Schedule.BlackcatEnabled = true
-	c.Schedule.BalanceRefreshEnabled = true
+	// 定时开关「缺省 true」：这里**不**在 Default() 里预置 true。json.Unmarshal 会把显式的
+	// false 写成零值、把缺省的键也留成零值，两者无法区分——此前在 Default() 里预置 true，
+	// 结果配置文件里写的 `"checkin_enabled": false` 读进来后又被 normalize 回落成 true，
+	// 「关闭」永远关不掉。现在由 normalize 按「是否在配置里显式出现」决定：
+	// 出现就尊重它的值，没出现才补 true（见 Schedule.set 与 normalize 的 schedule 段）。
 	c.Schedule.BalanceRefreshMinutes = 5
-	c.Schedule.LivenessEnabled = true
 	c.Schedule.LivenessMinutes = 30
 	c.Upstream.TimeoutSeconds = 120
 	// TLSFingerprint 缺省 true（伪装官方客户端的 TLS 指纹）；键缺席保留 true，显式 false 才关。
@@ -441,9 +444,41 @@ func Load(path string) (*Config, error) {
 	return c, nil
 }
 
+// applyEnabledDefaults 给配置里没出现的定时开关补 true，显式写的值原样保留。
+// 只列「缺省开启、显式 false 才关」的开关；IncludeDisabledInTasks 缺省 false，不在其中。
+// 不能只在 Default() 里预置 true：显式 false 与缺省无法从 bool 值本身区分，
+// 必须回到原始键集合（Schedule.set）判断。
+func (c *Config) applyEnabledDefaults() {
+	s := &c.Schedule
+	for key, v := range map[string]*bool{
+		"checkin_enabled":         &s.CheckinEnabled,
+		"growth_enabled":          &s.GrowthEnabled,
+		"travel_enabled":          &s.TravelEnabled,
+		"activity_enabled":        &s.ActivityEnabled,
+		"keepalive_enabled":       &s.KeepaliveEnabled,
+		"blackcat_enabled":        &s.BlackcatEnabled,
+		"balance_refresh_enabled": &s.BalanceRefreshEnabled,
+		"liveness_enabled":        &s.LivenessEnabled,
+	} {
+		if !s.set[key] {
+			*v = true
+		}
+	}
+}
+
 // ParseConfigInto 把 JSON 覆盖到 c 上并 normalize（不做 env、不读文件）。
 // 面板保存配置走这条路径：与 Load 完全同一套解析/校验逻辑，避免两处漂移。
 func ParseConfigInto(raw []byte, c *Config) (*Config, error) {
+	// 先单独解一份 schedule 的原始键集合：开关「缺省 true」要靠它区分「显式 false」与「没写」。
+	// 结构体不存在或不是对象时留空，normalize 会补默认值。
+	var probe struct {
+		Schedule map[string]json.RawMessage `json:"schedule"`
+	}
+	_ = json.Unmarshal(raw, &probe)
+	c.Schedule.set = make(map[string]bool, len(probe.Schedule))
+	for k := range probe.Schedule {
+		c.Schedule.set[k] = true
+	}
 	if err := json.Unmarshal(raw, c); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
@@ -774,6 +809,9 @@ func (c *Config) normalize() error {
 	if len(c.Schedule.GrowthHours) == 0 {
 		c.Schedule.GrowthHours = []int{1}
 	}
+	// 定时开关「缺省 true、显式 false 才关」：只给配置里没出现的键补 true。
+	// （Default() 不再预置，理由见 Default 处注释；set 由 ParseConfigInto 从原始 JSON 收集。）
+	c.applyEnabledDefaults()
 	// 余额后台刷新：启用时 minutes<=0 回落默认 5；关闭时 interval 保持 0（不启动）。
 	if c.Schedule.BalanceRefreshEnabled {
 		if c.Schedule.BalanceRefreshMinutes <= 0 {
