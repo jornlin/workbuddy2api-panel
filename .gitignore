@@ -54,3 +54,6 @@ SPEC.md
 *.zip
 server.exe
 .DS_Store
+
+# 治理前备份（含配置与账号状态，不入库）
+/backup/
