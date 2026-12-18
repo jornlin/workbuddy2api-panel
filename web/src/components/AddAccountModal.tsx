@@ -139,6 +139,7 @@ function LoginPanel({ realm, onClose }: { realm: string; onClose: () => void }) 
     if (!done) return
     void qc.invalidateQueries({ queryKey: qk.overview })
     void qc.invalidateQueries({ queryKey: qk.proxies })
+    void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
     if (!autoClose) return
     const t = setTimeout(onClose, 1600)
     return () => clearTimeout(t)
@@ -202,7 +203,7 @@ function LoginPanel({ realm, onClose }: { realm: string; onClose: () => void }) 
 
   return (
     <div className="flex flex-col gap-4">
-      {realm === 'global' && <p className="text-sm text-muted">国际版登录后，网关自动完成注册地区、激活与试用额度领取，全程无需手动操作。</p>}
+      {realm === 'global' && <p className="text-sm text-muted">国际版登录后，网关自动完成注册地区、激活、试用额度领取与签到，全程无需手动操作。</p>}
       <PoolPicker
         value={pool}
         onChange={setPool}
@@ -232,9 +233,11 @@ function ImportPanel() {
     fd.append('file', file)
     fd.append('proxy_pool', poolParam(pool))
     try {
-      setResult(await upload<ImportResp>('import', fd))
+      const r = await upload<ImportResp>('import', fd)
+      setResult(r)
       void qc.invalidateQueries({ queryKey: qk.overview })
       void qc.invalidateQueries({ queryKey: qk.proxies })
+      if (r.imported > 0) void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
     } catch (e) {
       setError('导入失败：' + errorMessage(e))
     } finally {

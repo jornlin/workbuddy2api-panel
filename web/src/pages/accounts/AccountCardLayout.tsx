@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react'
 import { ChevronRight } from '@gravity-ui/icons'
-import { Button, Card, Separator } from '@heroui/react'
+import { Button, Separator, Surface } from '@heroui/react'
 import { SelectionCheckbox } from './ExportBar'
 
 export function AccountCardLayout({ name, heading, status, ring, selected, onSelect, onOpen, children, actions }: {
@@ -19,22 +19,31 @@ export function AccountCardLayout({ name, heading, status, ring, selected, onSel
   actions: ReactNode
 }) {
   return (
-    <Card variant="secondary" className={`gap-3 p-4 transition-[border-color,box-shadow,background-color] duration-200 hover:shadow-sm ${ring}`}>
+    <Surface
+      variant="secondary"
+      className={`flex flex-col gap-3 rounded-2xl p-3.5 transition-shadow duration-200 ${
+        selected ? 'ring-1 ring-accent' : ring
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-start gap-2">
-          <SelectionCheckbox label={'选择 ' + name} isSelected={selected} onChange={onSelect} />
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <div className="pt-0.5">
+            <SelectionCheckbox label={'选择 ' + name} isSelected={selected} onChange={onSelect} />
+          </div>
           {heading}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {status}
-          <Button isIconOnly size="sm" variant="ghost" aria-label="详情" onPress={onOpen}><ChevronRight /></Button>
+          <Button isIconOnly size="sm" variant="ghost" aria-label="详情" className="size-7 min-w-7 text-muted" onPress={onOpen}>
+            <ChevronRight className="size-4" />
+          </Button>
         </div>
       </div>
       {children}
-      <div className="mt-auto flex flex-col gap-2">
+      <div className="mt-auto flex flex-col gap-2 pt-0.5">
         <Separator />
         <div className="-mx-1">{actions}</div>
       </div>
-    </Card>
+    </Surface>
   )
 }

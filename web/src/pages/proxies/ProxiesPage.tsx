@@ -8,20 +8,21 @@
 import { useMemo, useState } from 'react'
 import { CircleCheck, Globe, ShieldExclamation } from '@gravity-ui/icons'
 import {
-  Button, Card, Checkbox, Chip, Label, ListBox, SearchField, Select, Table, ToggleButton, ToggleButtonGroup, toast, useMediaQuery, type Selection,
+  Button, Checkbox, Chip, Label, ListBox, SearchField, Select, Surface, Table, ToggleButton, ToggleButtonGroup, toast, useMediaQuery, type Selection,
 } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { apiText, post } from '../../lib/api'
 import { download, stamp } from '../../lib/credentials'
 import { ago, dateTime, fmtLocalDateTime, timeMs, until } from '../../lib/format'
-import { toastError, useNow } from '../../lib/hooks'
+import { toastError, useNow, usePagedList } from '../../lib/hooks'
 import { defaultForLabels, exitGeo, filterProxies, loadText, PROXY_FILTERS, proxyStatus, type ProxyFilter } from '../../lib/proxies'
-import { qk, useAccountNames, useProxies } from '../../lib/queries'
+import { adaptivePoolPollMs, qk, useAccountNames, useProxies } from '../../lib/queries'
 import type { ProxiesResp, ProxyItem, ProxyPool } from '../../lib/types'
 import { Empty, ErrorBox, Loaded } from '../../components/Feedback'
 import { FloatingActionBar } from '../../components/FloatingActionBar'
 import { Hint } from '../../components/Hint'
-import { InfoTip, Panel, Stat } from '../../components/Panel'
+import { Pagination } from '../../components/Pagination'
+import { InfoTip, MetricStrip, Panel, Stat } from '../../components/Panel'
 import { useConfirm } from '../../components/useConfirm'
 import { SelectionCheckbox } from '../accounts/ExportBar'
 import { ProxyReminder } from '../accounts/ProxyReminder'
@@ -31,7 +32,7 @@ import { ProxyEditor } from './ProxyEditor'
 import { ProxySettingsPanel } from './ProxySettingsPanel'
 
 export function ProxiesPage() {
-  const query = useProxies(5000)
+  const query = useProxies((d) => adaptivePoolPollMs(d?.view.proxies.length ?? 0, 5000))
   return (
     <Loaded query={query} rows={6}>
       {(d) => (d ? <Proxies data={d} /> : <ErrorBox title="用不了代理池" error="这个网关没有装代理池。" />)}
@@ -42,6 +43,7 @@ export function ProxiesPage() {
 function Proxies({ data }: { data: ProxiesResp }) {
   const v = data.view
   const qc = useQueryClient()
+  const names = useAccountNames()
   const [confirmEl, ask] = useConfirm()
   const [poolEdit, setPoolEdit] = useState<ProxyPool | 'new' | null>(null)
   const [proxyEdit, setProxyEdit] = useState<ProxyItem | null>(null)
@@ -84,10 +86,10 @@ function Proxies({ data }: { data: ProxiesResp }) {
     const platformBound = list.reduce((n, p) => n + (p.platform_accounts?.length ?? 0), 0)
     ask({
       title: list.length === 1 ? `删掉代理「${list[0].name}」？` : `删掉 ${list.length} 个代理？`,
-      body: (bound ? `绑在上面的 ${bound} 个 WorkBuddy 号改绑到同池别的代理，没有空位就等代理。` : '') + (platformBound ? `${platformBound} 个 Trae／Qoder 账号会停止出站，需在账号设置中重新选择代理。` : '') || '没有号绑在上面。',
+      body: (bound ? `绑在上面的 ${bound} 个 WorkBuddy 号改绑到同池别的代理，没有空位就等代理。` : '') + (platformBound ? `${platformBound} 个 Trae／Qoder／商汤小浣熊账号会停止出站，需在账号设置中重新选择代理。` : '') || '没有号绑在上面。',
       confirmLabel: '删掉',
-      onConfirm: () => void post<{ deleted: number }>('proxies/delete', { ids: list.map((p) => p.id) }).then((r) => {
-        toast.success(`删掉了 ${r.deleted} 个代理`)
+      onConfirm: () => void post<{ deleted?: number }>('proxies/delete', { ids: list.map((p) => p.id) }).then((r) => {
+        toast.success(`已删除 ${r?.deleted ?? list.length} 个代理`)
         onDone?.()
         refresh()
       }, (e: unknown) => toastError(e, '删除失败：')),
@@ -101,10 +103,10 @@ function Proxies({ data }: { data: ProxiesResp }) {
       title: `删掉 ${bad.length} 个不可用的代理？`,
       body: `连不上的 ${down} 个、已到期的 ${bad.length - down} 个（还没测过的不删）。` +
         (bound ? `绑在上面的 ${bound} 个 WorkBuddy 号改绑到同池能用的代理，没有空位就等代理。` : '') +
-        (platformBound ? `${platformBound} 个 Trae／Qoder 账号会停止出站，需重新绑定代理。` : ''),
+        (platformBound ? `${platformBound} 个 Trae／Qoder／商汤小浣熊账号会停止出站，需重新绑定代理。` : ''),
       confirmLabel: '删掉',
-      onConfirm: () => void post<{ deleted: number }>('proxies/delete_unavailable').then((r) => {
-        toast.success(`删掉了 ${r.deleted} 个不可用的代理`)
+      onConfirm: () => void post<{ deleted?: number }>('proxies/delete_unavailable').then((r) => {
+        toast.success(`已删除 ${r?.deleted ?? bad.length} 个不可用的代理`)
         refresh()
       }, (e: unknown) => toastError(e, '删除失败：')),
     })
@@ -127,6 +129,10 @@ function Proxies({ data }: { data: ProxiesResp }) {
     }
   }
 
+  const waitingAll = Object.entries(data.accounts)
+    .filter(([, pa]) => pa.waiting)
+    .map(([uid, pa]) => ({ uid, pool: pa.pool, name: names.name(uid) }))
+
   const exit = v.default_exit
   const exitDesc = exit?.ip
     ? `没绑代理的号从 ${exit.ip}${exitGeo(exit) ? '（' + exitGeo(exit) + '）' : ''} 出去。`
@@ -134,14 +140,20 @@ function Proxies({ data }: { data: ProxiesResp }) {
 
   return (
     <>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-        <Stat label="代理" value={v.proxies.length} icon={<Globe className="size-4" />} sub={`${v.pools.length} 个池`} />
-        <Stat label="能用" value={usable} tone={usable ? 'success' : undefined} icon={<CircleCheck className="size-4" />} />
-        <Stat label="连不上" value={w.down} tone={w.down ? 'danger' : undefined} icon={w.down ? <ShieldExclamation className="size-4" /> : undefined} />
-        <Stat label="已到期" value={w.expired} tone={w.expired ? 'danger' : undefined} />
-        <Stat label={`快到期（${v.settings.expiry_warn_days} 天内）`} value={w.expiring} tone={w.expiring ? 'warning' : undefined} />
-        <Stat label="等代理的号" value={w.waiting} tone={w.waiting ? 'warning' : undefined} />
-      </div>
+      <MetricStrip className="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
+        <Stat bare label="代理" value={v.proxies.length} icon={<Globe className="size-4" />} sub={`${v.pools.length} 个池`} />
+        <Stat bare label="能用" value={usable} tone={usable ? 'success' : undefined} icon={<CircleCheck className="size-4" />} />
+        <Stat bare label="连不上" value={w.down} tone={w.down ? 'danger' : undefined} icon={w.down ? <ShieldExclamation className="size-4" /> : undefined} />
+        <Stat bare label="已到期" value={w.expired} tone={w.expired ? 'danger' : undefined} />
+        <Stat bare label={`快到期（${v.settings.expiry_warn_days} 天内）`} value={w.expiring} tone={w.expiring ? 'warning' : undefined} />
+        <Stat
+          bare
+          label="等代理的号"
+          value={w.waiting}
+          tone={w.waiting ? 'warning' : undefined}
+          sub={waitingAll.length > 0 ? waitingAll.map((x) => x.name).join('、') : undefined}
+        />
+      </MetricStrip>
 
       <ProxyReminder warnings={w} link={false} />
 
@@ -165,7 +177,14 @@ function Proxies({ data }: { data: ProxiesResp }) {
         ) : (
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))]">
             {v.pools.map((p) => (
-              <PoolCard key={p.id} p={p} onEdit={() => setPoolEdit(p)} onRebalance={() => rebalance(p)} onDelete={() => deletePool(p)} />
+              <PoolCard
+                key={p.id}
+                p={p}
+                waitingNames={waitingAll.filter((x) => x.pool === p.id).map((x) => x.name)}
+                onEdit={() => setPoolEdit(p)}
+                onRebalance={() => rebalance(p)}
+                onDelete={() => deletePool(p)}
+              />
             ))}
           </div>
         )}
@@ -206,9 +225,15 @@ function Proxies({ data }: { data: ProxiesResp }) {
   )
 }
 
-function PoolCard({ p, onEdit, onRebalance, onDelete }: { p: ProxyPool; onEdit: () => void; onRebalance: () => void; onDelete: () => void }) {
+function PoolCard({ p, waitingNames, onEdit, onRebalance, onDelete }: {
+  p: ProxyPool
+  waitingNames: string[]
+  onEdit: () => void
+  onRebalance: () => void
+  onDelete: () => void
+}) {
   return (
-    <Card variant="secondary" className="gap-2 p-4 transition-[border-color,box-shadow] duration-200 hover:shadow-sm">
+    <Surface variant="secondary" className="flex flex-col gap-2 rounded-2xl p-3.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{p.name}</span>
         {defaultForLabels(p).map((l) => <Chip key={l} size="sm" variant="soft" color="accent">{l}</Chip>)}
@@ -219,12 +244,15 @@ function PoolCard({ p, onEdit, onRebalance, onDelete }: { p: ProxyPool; onEdit: 
       <div className="text-sm">
         绑了 {p.accounts} 个号{p.waiting > 0 && <span className="text-warning">，{p.waiting} 个在等代理</span>}
       </div>
-      <div className="-mx-1 mt-auto flex flex-wrap gap-1">
-        <Button size="sm" variant="ghost" onPress={onEdit}>改</Button>
+      {waitingNames.length > 0 && (
+        <div className="text-xs leading-5 text-warning">等待账号：{waitingNames.join('、')}</div>
+      )}
+      <div className="-mx-1 mt-auto flex flex-wrap gap-1 pt-1">
+        <Button size="sm" variant="ghost" onPress={onEdit}>编辑</Button>
         <Button size="sm" variant="ghost" isDisabled={p.accounts === 0 || p.usable === 0} onPress={onRebalance}>重新均分</Button>
-        <Button size="sm" variant="ghost" className="text-danger" onPress={onDelete}>删</Button>
+        <Button size="sm" variant="ghost" className="text-danger" onPress={onDelete}>删除</Button>
       </div>
-    </Card>
+    </Surface>
   )
 }
 
@@ -253,23 +281,81 @@ function ProxyTable({ data, onEdit, onDelete }: {
   const [filter, setFilter] = useState<ProxyFilter>('all')
   const [q, setQ] = useState('')
   const [testing, setTesting] = useState<string | null>(null)
+  const [switching, setSwitching] = useState<'socks5' | 'socks5h' | null>(null)
   const rows = useMemo(() => filterProxies(v.proxies, pool, filter, q), [v.proxies, pool, filter, q])
-  const poolOf = (id: string) => v.pools.find((p) => p.id === id)
-  // 多选只算当前筛选结果里的代理（同账号池）
-  const [selection, setSelection] = useState<Selection>(new Set())
-  const selected = selection === 'all' ? rows : rows.filter((p) => selection.has(p.id))
+  const paged = usePagedList(rows, 'wb2api.proxiesPageSize', JSON.stringify([q, pool, filter]))
+  const pageRows = paged.items
+  const poolMap = useMemo(() => new Map(v.pools.map((p) => [p.id, p])), [v.pools])
+  const poolOf = (id: string) => poolMap.get(id)
+  // 多选只算当前筛选结果里的代理（同账号池），分页下跨页保留已选项
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const selected = useMemo(() => rows.filter((p) => selectedIds.has(p.id)), [rows, selectedIds])
+  const pageSelection = useMemo<Selection>(
+    () => new Set(pageRows.filter((p) => selectedIds.has(p.id)).map((p) => p.id)),
+    [pageRows, selectedIds],
+  )
+  const pageSelectedCount = pageSelection instanceof Set ? pageSelection.size : pageRows.length
+  const socks5Selected = useMemo(() => selected.filter((p) => p.scheme === 'socks5'), [selected])
+  const socks5hSelected = useMemo(() => selected.filter((p) => p.scheme === 'socks5h'), [selected])
   const toggle = (id: string, on: boolean) => {
-    const next = new Set(selection === 'all' ? rows.map((p) => p.id) : selection)
-    if (on) next.add(id)
-    else next.delete(id)
-    setSelection(next)
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(id)
+      else next.delete(id)
+      return next
+    })
   }
-  const clearSelection = () => setSelection(new Set())
+  const onTableSelect = (keys: Selection) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (keys === 'all') {
+        for (const p of pageRows) next.add(p.id)
+      } else {
+        for (const p of pageRows) {
+          if (keys.has(p.id)) next.add(p.id)
+          else next.delete(p.id)
+        }
+      }
+      return next
+    })
+  }
+  const clearSelection = () => setSelectedIds(new Set())
+  const switchScheme = async (target: 'socks5' | 'socks5h') => {
+    const list = target === 'socks5' ? socks5hSelected : socks5Selected
+    if (list.length === 0) return
+    setSwitching(target)
+    try {
+      const r = await post<{ updated: number; skipped: number }>('proxies/scheme', { ids: list.map((p) => p.id), scheme: target })
+      await Promise.all([qc.invalidateQueries({ queryKey: qk.proxies }), qc.invalidateQueries({ queryKey: qk.overview })])
+      if (r.updated > 0) {
+        toast.success(`已将 ${r.updated} 个代理改为 ${target}://`, {
+          description: target === 'socks5' ? '已切为网关本地解析域名，正在重测连通和出口 IP。' : '已切为交给代理解析域名，正在重测连通和出口 IP。',
+        })
+      } else {
+        toast.info(r.skipped > 0 ? `没有需要切换的代理（已跳过 ${r.skipped} 个）` : '没有需要切换的代理')
+      }
+      clearSelection()
+    } catch (e) {
+      toastError(e, '切换协议失败：')
+    } finally {
+      setSwitching(null)
+    }
+  }
   const selectedActions = (
     <>
       <span className="text-sm text-muted">已选 {selected.length} 个</span>
-      <Button size="sm" variant="secondary" className="text-danger" onPress={() => onDelete(selected, clearSelection)}>删掉</Button>
-      <Button size="sm" variant="tertiary" onPress={clearSelection}>取消选择</Button>
+      {socks5hSelected.length > 0 && (
+        <Button size="sm" variant="secondary" isPending={switching === 'socks5'} isDisabled={switching != null && switching !== 'socks5'} onPress={() => void switchScheme('socks5')}>
+          改为 socks5（本地解析）
+        </Button>
+      )}
+      {socks5Selected.length > 0 && (
+        <Button size="sm" variant="secondary" isPending={switching === 'socks5h'} isDisabled={switching != null && switching !== 'socks5h'} onPress={() => void switchScheme('socks5h')}>
+          改为 socks5h（代理解析）
+        </Button>
+      )}
+      <Button size="sm" variant="secondary" className="text-danger" isDisabled={switching != null} onPress={() => onDelete(selected, clearSelection)}>删掉</Button>
+      <Button size="sm" variant="tertiary" isDisabled={switching != null} onPress={clearSelection}>取消选择</Button>
     </>
   )
 
@@ -294,15 +380,15 @@ function ProxyTable({ data, onEdit, onDelete }: {
   const actions = (p: ProxyItem) => (
     <>
       <Button size="sm" variant="ghost" isPending={testing === p.id} isDisabled={testing != null && testing !== p.id} onPress={() => void test(p)}>测试</Button>
-      <Button size="sm" variant="ghost" onPress={() => onEdit(p)}>改</Button>
-      <Button size="sm" variant="ghost" className="text-danger" onPress={() => onDelete([p])}>删</Button>
+      <Button size="sm" variant="ghost" onPress={() => onEdit(p)}>编辑</Button>
+      <Button size="sm" variant="ghost" className="text-danger" onPress={() => onDelete([p])}>删除</Button>
     </>
   )
 
   return (
     <>
       <div className="flex flex-wrap items-center gap-3">
-        <SearchField aria-label="搜索代理" value={q} onChange={setQ} className="w-full sm:w-64">
+        <SearchField aria-label="搜索代理" value={q} onChange={(v) => { setQ(v) }} className="w-full sm:w-64">
           <SearchField.Group>
             <SearchField.SearchIcon />
             <SearchField.Input placeholder="搜索名字、地址、出口 IP" />
@@ -310,7 +396,7 @@ function ProxyTable({ data, onEdit, onDelete }: {
           </SearchField.Group>
         </SearchField>
         {v.pools.length > 1 && (
-          <Select aria-label="按池筛选" value={pool || 'all'} onChange={(k) => k != null && setPool(k === 'all' ? '' : String(k))} className="w-40">
+          <Select aria-label="按池筛选" value={pool || 'all'} onChange={(k) => { if (k != null) { setPool(k === 'all' ? '' : String(k)) } }} className="w-40">
             <Label className="sr-only">池</Label>
             <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
             <Select.Popover>
@@ -328,12 +414,12 @@ function ProxyTable({ data, onEdit, onDelete }: {
             selectionMode="single"
             disallowEmptySelection
             selectedKeys={[filter]}
-            onSelectionChange={(keys) => setFilter(([...keys][0] as ProxyFilter) ?? 'all')}
+            onSelectionChange={(keys) => { setFilter(([...keys][0] as ProxyFilter) ?? 'all') }}
           >
             {PROXY_FILTERS.map((f) => <ToggleButton key={f.id} id={f.id}>{f.label}</ToggleButton>)}
           </ToggleButtonGroup>
         ) : (
-          <Select aria-label="按状态筛选" value={filter} onChange={(k) => k != null && setFilter(k as ProxyFilter)} className="w-32">
+          <Select aria-label="按状态筛选" value={filter} onChange={(k) => { if (k != null) { setFilter(k as ProxyFilter) } }} className="w-32">
             <Label className="sr-only">状态</Label>
             <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
             <Select.Popover>
@@ -346,13 +432,27 @@ function ProxyTable({ data, onEdit, onDelete }: {
         {/* 列表没有表头复选框，在这里给「全选」 */}
         {!isDesktop && rows.length > 0 && (
           <SelectionCheckbox
-            label="全选"
-            isSelected={selected.length === rows.length}
-            isIndeterminate={selected.length > 0 && selected.length < rows.length}
-            onChange={(on) => setSelection(on ? new Set(rows.map((p) => p.id)) : new Set())}
+            label={paged.totalPages > 1 ? '全选本页' : '全选'}
+            isSelected={pageRows.length > 0 && pageSelectedCount === pageRows.length}
+            isIndeterminate={pageSelectedCount > 0 && pageSelectedCount < pageRows.length}
+            onChange={(on) => {
+              setSelectedIds((prev) => {
+                const next = new Set(prev)
+                for (const p of pageRows) {
+                  if (on) next.add(p.id)
+                  else next.delete(p.id)
+                }
+                return next
+              })
+            }}
           >
-            <span className="text-sm">全选</span>
+            <span className="text-sm">{paged.totalPages > 1 ? '全选本页' : '全选'}</span>
           </SelectionCheckbox>
+        )}
+        {paged.totalPages > 1 && pageSelectedCount === pageRows.length && selected.length < rows.length && (
+          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-accent" onPress={() => setSelectedIds(new Set(rows.map((p) => p.id)))}>
+            选择全部 {rows.length} 个
+          </Button>
         )}
       </div>
 
@@ -366,12 +466,12 @@ function ProxyTable({ data, onEdit, onDelete }: {
           <Table.ScrollContainer>
             <Table.Content
               aria-label="代理"
-              className="min-w-[1100px]"
+              className="w-full min-w-[920px]"
               selectionMode="multiple"
-              selectedKeys={selection}
-              onSelectionChange={setSelection}
+              selectedKeys={pageSelection}
+              onSelectionChange={onTableSelect}
               onRowAction={(key) => {
-                const p = rows.find((x) => x.id === key)
+                const p = pageRows.find((x) => x.id === key)
                 if (p) onEdit(p)
               }}
             >
@@ -386,7 +486,7 @@ function ProxyTable({ data, onEdit, onDelete }: {
                 <Table.Column id="actions"> </Table.Column>
               </Table.Header>
               <Table.Body>
-                {rows.map((p) => (
+                {pageRows.map((p) => (
                   <Table.Row key={p.id} id={p.id} className="cursor-pointer">
                     <Table.Cell className="pe-0"><SelectBox label={'选择 ' + p.name} /></Table.Cell>
                     <Table.Cell>
@@ -410,10 +510,10 @@ function ProxyTable({ data, onEdit, onDelete }: {
       ) : (
         <>
           <ul className="flex flex-col divide-y divide-separator">
-            {rows.map((p) => (
+            {pageRows.map((p) => (
               <li key={p.id} className="flex flex-col gap-2 py-3 text-sm">
                 <div className="flex items-start gap-2">
-                  <SelectionCheckbox label={'选择 ' + p.name} isSelected={selection === 'all' || selection.has(p.id)} onChange={(on) => toggle(p.id, on)} />
+                  <SelectionCheckbox label={'选择 ' + p.name} isSelected={selectedIds.has(p.id)} onChange={(on) => toggle(p.id, on)} />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <span className="font-medium">{p.name}</span>
@@ -442,6 +542,7 @@ function ProxyTable({ data, onEdit, onDelete }: {
           </ul>
         </>
       )}
+      <Pagination {...paged.controls} label="个代理" />
       <FloatingActionBar open={selected.length > 0} ariaLabel="代理批量操作">
         {selectedActions}
       </FloatingActionBar>
@@ -473,7 +574,7 @@ function StatusCell({ p, now }: { p: ProxyItem; now: number }) {
     <div className="flex max-w-48 flex-col items-start gap-1">
       <Chip size="sm" variant="soft" color={st.color}>{st.label}</Chip>
       {!p.expired && p.health.state === 'down' && down != null && <span className="text-xs text-muted">{fmtLocalDateTime(down)} 起</span>}
-      {st.detail && <Hint tip={st.detail} className="line-clamp-2 wrap-anywhere text-xs text-danger">{st.detail}</Hint>}
+      {st.detail && <Hint tip={st.detail} className="line-clamp-2 wrap-anywhere text-xs leading-5 text-danger">{st.detail}</Hint>}
       {p.health.checked_at && timeMs(p.health.checked_at) != null && <span className="text-xs text-muted">{ago(p.health.checked_at, now)}测</span>}
     </div>
   )

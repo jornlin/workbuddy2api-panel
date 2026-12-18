@@ -9,7 +9,7 @@ import { Button, Tag, TagGroup, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { post } from '../../lib/api'
 import { toastError } from '../../lib/hooks'
-import { addHiddenModel, hiddenFromConfig } from '../../lib/models'
+import { addHiddenModel, blockedFromConfig, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel } from '../../lib/models'
 import { qk, useConfig, useModels } from '../../lib/queries'
 import type { SaveConfigResp } from '../../lib/types'
 import { Loaded } from '../../components/Feedback'
@@ -20,27 +20,33 @@ export function HiddenModels() {
   const query = useConfig()
   return (
     <Panel
-      title="对外隐藏的模型"
-      desc="这里的模型不出现在 /v1/models 里，点名调用回 400 model_unavailable。"
-      actions={
-        <InfoTip label="匹配规则">
-          {'完整产品／地区前缀只隐藏对应上游，例如 qoder:cn:模型名。cn: / global: 和不带前缀的名字继续只作用于 WorkBuddy；裸名同时隐藏其两个地区。\n精确匹配、区分大小写，不认通配。\n按模型路由改写后的完整模型名判断，和客户端密钥白名单叠加。\n加一项、删一项都立即保存生效。'}
-        </InfoTip>
+      title={
+        <span className="inline-flex items-center gap-1">
+          对外隐藏的模型
+          <InfoTip label="匹配规则">
+            {'完整产品／地区前缀只隐藏对应上游，例如 qoder:cn:模型名。cn: / global: 和不带前缀的名字继续只作用于 WorkBuddy；裸名同时隐藏其两个地区。\n精确匹配、区分大小写，不认通配。\n按模型路由改写后的完整模型名判断，和客户端密钥白名单叠加。\n加一项、删一项都立即保存生效。'}
+          </InfoTip>
+        </span>
       }
+      desc="这里的模型不出现在 /v1/models 里，点名调用回 400 model_unavailable。"
       contentClassName="flex flex-col gap-3"
     >
       <Loaded query={query} rows={1}>
-        {(d) => <HiddenForm saved={hiddenFromConfig(d.config)} />}
+        {(d) => <HiddenForm saved={hiddenFromConfig(d.config)} channelBlocked={blockedFromConfig(d.config)} />}
       </Loaded>
     </Panel>
   )
 }
 
-function HiddenForm({ saved }: { saved: string[] }) {
+function HiddenForm({ saved, channelBlocked }: { saved: string[]; channelBlocked: string[] }) {
   const qc = useQueryClient()
   const models = useModels()
-  const ids = useMemo(() => (models.data?.models || []).map((m) => m.id), [models.data])
   const [list, setList] = useState(saved)
+  const hiddenSet = useMemo(() => hiddenModelSet(list), [list])
+  const ids = useMemo(
+    () => (models.data?.models || []).map((m) => m.id).filter((id) => !hiddenSet.has(id) && !isChannelBlockedModel(id, channelBlocked)),
+    [models.data, hiddenSet, channelBlocked],
+  )
   const [text, setText] = useState('')
   const [saving, setSaving] = useState(false)
 

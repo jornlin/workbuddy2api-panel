@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -356,16 +358,26 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 		key = &current
 	}
 	live := h.loadLive()
+	var keyGroups []string
+	if key != nil {
+		keyGroups = key.Groups
+	}
 	allowed := make([]map[string]any, 0, len(data))
 	bareSources := []map[string]any{}
 	for _, model := range data {
 		id := model["id"].(string)
 		target, native, explicit := targets.Parse(id)
-		if _, hidden := live.HiddenModels[id]; hidden || !explicit {
+		if _, hidden := live.HiddenModels[id]; hidden || !explicit || live.IsChannelBlocked(target, native) {
 			continue
 		}
 		if key != nil && !key.AllowsTargetModel(target, native) {
 			continue
+		}
+		if targets.WorkBuddy(target) && h.cfg.Pool != nil {
+			realm := strings.TrimPrefix(target, "workbuddy:")
+			if hasAccounts, canServe := h.cfg.Pool.HasRoutableAccountForModel(realm, native, keyGroups); hasAccounts && !canServe {
+				continue
+			}
 		}
 		allowed = append(allowed, model)
 		if targets.WorkBuddy(target) && (key == nil || key.DefaultTarget == "" || key.DefaultTarget == target) {
@@ -376,10 +388,102 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.GlobalEnabled && crossRealmOn(live.CrossRealm) {
 		allowed = append(bareModelEntries(bareSources), allowed...)
 	}
+	allowed = h.applyRoutedModelEntries(r.Context(), live, allowed)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
 		"data":   allowed,
 	})
+}
+
+// applyRoutedModelEntries 将 model_routes 中不含 * 通配的精确规则透出到 /v1/models：
+// 仅当调用方实际请求该 match 名会命中路由、且路由目标在当前已过滤可见列表 allowed 中存在时，
+// 克隆目标模型元数据生成（或覆盖同名跨域裸名）条目，便于下游聚合网关直接拉取路由模型名。
+func (h *Handler) applyRoutedModelEntries(ctx context.Context, live livecfg.Snapshot, allowed []map[string]any) []map[string]any {
+	if len(live.ModelRoutes) == 0 || len(allowed) == 0 {
+		return allowed
+	}
+	byID := make(map[string]map[string]any, len(allowed))
+	for _, entry := range allowed {
+		if id, _ := entry["id"].(string); id != "" {
+			byID[id] = entry
+		}
+	}
+	seenMatch := make(map[string]bool, len(live.ModelRoutes))
+	var routedEntries []map[string]any
+	for _, rt := range live.ModelRoutes {
+		match := strings.TrimSpace(rt.Match)
+		if match == "" || strings.Contains(match, "*") {
+			continue
+		}
+		lower := strings.ToLower(match)
+		if seenMatch[lower] {
+			continue
+		}
+		seenMatch[lower] = true
+		cands, ok := h.matchRouteModels(ctx, match, false)
+		if !ok || len(cands) == 0 {
+			continue
+		}
+		var visibleEntries []map[string]any
+		var visibleIDs []string
+		for _, cand := range cands {
+			if e := h.lookupRoutedTargetEntry(ctx, live, cand, byID); e != nil {
+				id, _ := e["id"].(string)
+				if id != "" && !slices.Contains(visibleIDs, id) {
+					visibleIDs = append(visibleIDs, id)
+					visibleEntries = append(visibleEntries, e)
+				}
+			}
+		}
+		existingIdx := slices.IndexFunc(allowed, func(e map[string]any) bool {
+			id, _ := e["id"].(string)
+			return strings.EqualFold(id, match)
+		})
+		if len(visibleEntries) == 0 {
+			// 若已有目录条目已被 override_catalog 规则改道至当前全部不可见/不存在的目标，移除失效的旧条目。
+			if existingIdx >= 0 {
+				allowed = slices.Delete(allowed, existingIdx, existingIdx+1)
+			}
+			continue
+		}
+		targetEntry := visibleEntries[0]
+		cloned := maps.Clone(targetEntry)
+		cloned["id"] = match
+		cloned["routed_to"] = targetEntry["id"]
+		if len(visibleIDs) > 1 {
+			cloned["routed_targets"] = visibleIDs
+		}
+		delete(cloned, "is_default")
+		delete(cloned, "realms")
+		if existingIdx >= 0 {
+			allowed[existingIdx] = cloned
+		} else {
+			routedEntries = append(routedEntries, cloned)
+		}
+	}
+	if len(routedEntries) > 0 {
+		allowed = append(routedEntries, allowed...)
+	}
+	return allowed
+}
+
+func (h *Handler) lookupRoutedTargetEntry(ctx context.Context, live livecfg.Snapshot, routed string, byID map[string]map[string]any) map[string]any {
+	resolved, target, native := h.targetModel(ctx, routed)
+	if target != "" {
+		return byID[targets.Public(target, native)]
+	}
+	if e, ok := byID[resolved]; ok {
+		return e
+	}
+	if e, ok := byID["cn:"+resolved]; ok {
+		return e
+	}
+	if h.cfg.GlobalEnabled && crossRealmOn(live.CrossRealm) {
+		if e, ok := byID["global:"+resolved]; ok {
+			return e
+		}
+	}
+	return nil
 }
 
 // fmtCreditsPrefix 从上游 credits 原文提取倍率并格式化为 "[x0.05 credit]"。
@@ -427,7 +531,8 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 		entry["is_default"] = true
 	}
 	if mi.SupportsImages {
-		entry["supports_images"] = true // 多模态能力透出
+		entry["supports_images"] = true
+		entry["modalities"] = map[string][]string{"input": {"text", "image"}}
 	}
 	if mi.SupportsReasoning {
 		entry["supports_reasoning"] = true
@@ -451,6 +556,31 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 		entry["reasoning_summary"] = mi.ReasoningSummary
 	}
 	return entry
+}
+
+// applyModelEffortFields 让两种目录字段共用上游档位与默认档的查找规则。
+func applyModelEffortFields(entry map[string]any, realm, id string, remoteEfforts []string, remoteDefault string) {
+	efforts, def := upstream.EffortListing(realm, id, remoteEfforts, remoteDefault)
+	if efforts == nil {
+		return
+	}
+	entry["reasoning_supported_efforts"] = efforts
+	if def != "" {
+		entry["reasoning_default_effort"] = def
+	}
+
+	compatible := make([]string, 0, len(efforts))
+	for _, effort := range efforts {
+		// 关闭思考需要单独验证协议映射，只在兼容字段中省略关闭档。
+		switch strings.ToLower(strings.TrimSpace(effort)) {
+		case "", "off", "none":
+			continue
+		}
+		compatible = append(compatible, effort)
+	}
+	if len(compatible) > 0 {
+		entry["supported_reasoning_levels"] = compatible
+	}
 }
 
 // modelList 模型列表：CN 模型输出统一加 "cn:" 前缀（gateway 路由协议，与 resolveModel
@@ -478,14 +608,7 @@ func (h *Handler) modelList() []map[string]any {
 		}
 		// 上游模型对象全字段透出（name/描述/标签/倍率/能力旗标等，空值省略）。
 		entry = applyModelInfoFields(entry, mi)
-		// effort 能力透出——远端 supportedEfforts 权威，缺失落到 CN 静态兜底表
-		// （客户端可发现档位，不再盲传）。无档位 → 省略字段。
-		if efforts, def := upstream.EffortListing("cn", mi.ID, mi.Efforts, mi.DefaultEffort); efforts != nil {
-			entry["reasoning_supported_efforts"] = efforts
-			if def != "" {
-				entry["reasoning_default_effort"] = def
-			}
-		}
+		applyModelEffortFields(entry, "cn", mi.ID, mi.Efforts, mi.DefaultEffort)
 		return entry
 	}
 	for _, mi := range h.fetchDynamicModels() {
@@ -546,12 +669,7 @@ func (h *Handler) modelList() []map[string]any {
 			if mo, ok := upstream.MaxOutputTokensListingV4(id, remoteOut, h.cfg.Upstream.HTTP); ok {
 				entry["max_output_tokens"] = mo
 			}
-			if efforts, def := upstream.EffortListing("global", id, globalEfforts[id], globalDefaults[id]); efforts != nil {
-				entry["reasoning_supported_efforts"] = efforts
-				if def != "" {
-					entry["reasoning_default_effort"] = def
-				}
-			}
+			applyModelEffortFields(entry, "global", id, globalEfforts[id], globalDefaults[id])
 			out = append(out, entry)
 		}
 		// 生图模型（global）：与 CN 同口径单独列出。
@@ -571,6 +689,7 @@ func (h *Handler) modelList() []map[string]any {
 
 // bareModelEntries 由带前缀的条目生成不带前缀的条目（两域并集，按名字去重）。
 // 元数据取先出现的那条（国内版排在前面）；realms 标出这个名字会分到哪些域；
+// 视觉与思考档位字段只声明各可选域共有的能力，以便请求切换域时仍可用。
 // is_default 不带过来，免得列表里出现两个默认模型。
 func bareModelEntries(prefixed []map[string]any) []map[string]any {
 	idx := map[string]int{}
@@ -582,7 +701,9 @@ func bareModelEntries(prefixed []map[string]any) []map[string]any {
 			continue
 		}
 		if i, ok := idx[bare]; ok {
-			out[i]["realms"] = append(out[i]["realms"].([]string), realm)
+			merged := out[i]
+			merged["realms"] = append(merged["realms"].([]string), realm)
+			mergeBareCapabilities(merged, e)
 			continue
 		}
 		c := make(map[string]any, len(e)+1)
@@ -596,6 +717,55 @@ func bareModelEntries(prefixed []map[string]any) []map[string]any {
 		out = append(out, c)
 	}
 	return out
+}
+
+func intersectStrings(a, b []string) []string {
+	return slices.DeleteFunc(slices.Clone(a), func(item string) bool {
+		return !slices.Contains(b, item)
+	})
+}
+
+func mergeBareCapabilities(merged, e map[string]any) {
+	mergedModalities, _ := merged["modalities"].(map[string][]string)
+	realmModalities, _ := e["modalities"].(map[string][]string)
+	mergedVision := merged["supports_images"] == true || slices.Contains(mergedModalities["input"], "image")
+	realmVision := e["supports_images"] == true || slices.Contains(realmModalities["input"], "image")
+	if !mergedVision || !realmVision {
+		delete(merged, "supports_images")
+		if mergedVision || realmVision || mergedModalities != nil || realmModalities != nil {
+			merged["modalities"] = map[string][]string{"input": {"text"}}
+		}
+	}
+
+	if merged["can_disable_thinking"] != true || e["can_disable_thinking"] != true {
+		delete(merged, "can_disable_thinking")
+	}
+
+	efforts, _ := merged["reasoning_supported_efforts"].([]string)
+	realmEfforts, _ := e["reasoning_supported_efforts"].([]string)
+	commonEfforts := intersectStrings(efforts, realmEfforts)
+	if len(commonEfforts) == 0 {
+		delete(merged, "reasoning_supported_efforts")
+		delete(merged, "reasoning_default_effort")
+	} else {
+		merged["reasoning_supported_efforts"] = commonEfforts
+		if def, _ := merged["reasoning_default_effort"].(string); def != "" && !slices.Contains(commonEfforts, def) {
+			if realmDef, _ := e["reasoning_default_effort"].(string); realmDef != "" && slices.Contains(commonEfforts, realmDef) {
+				merged["reasoning_default_effort"] = realmDef
+			} else {
+				merged["reasoning_default_effort"] = commonEfforts[0]
+			}
+		}
+	}
+
+	levels, _ := merged["supported_reasoning_levels"].([]string)
+	realmLevels, _ := e["supported_reasoning_levels"].([]string)
+	commonLevels := intersectStrings(levels, realmLevels)
+	if len(commonLevels) == 0 {
+		delete(merged, "supported_reasoning_levels")
+	} else {
+		merged["supported_reasoning_levels"] = commonLevels
+	}
 }
 
 // fetchGlobalModels 返回 global 模型名单（纯动态探测结果）及被探测账号。
@@ -686,9 +856,6 @@ func cachedModelsSnapshot() []upstream.ModelInfo {
 var acquireInFlight = (*pool.Pool).Acquire
 
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
-	// 客户端 IP 提取（按请求传递到 ChatStream，不透传时 upstream 侧忽略）；
-	// 消除早年共享字段方案的并发交叉污染（issue：ClientIP 竞态）。
-	clientIP := upstream.ExtractClientIP(r)
 	// 请求体无大小上限（max_body_mb 已移除，对齐上游）：完整读入，超限类问题交由
 	// 上游自然返回错误（其响应经既有错误分类链路透出，信息量更大）。#41 的截断
 	// 防御语义保留在读错误路径——移除预拦截后，截断只可能来自客户端自己断流，
@@ -709,11 +876,34 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		Model  string `json:"model"`
 	}
 	_ = json.Unmarshal(body, &peek)
-	// 模型路由：目录里没有的名字按规则改写成上游模型，之后整条链路都按改写后的名字走。
-	if routed, ok := h.routeModel(r.Context(), peek.Model); ok {
-		body = rewriteModel(body, routed)
-		peek.Model = routed
+
+	if preRouted := routedCandidatesFrom(r.Context()); len(preRouted) > 1 {
+		h.dispatchCandidates(w, r, body, peek.Stream, preRouted)
+		return
+	} else if len(preRouted) == 1 {
+		body = rewriteModel(body, preRouted[0])
+		peek.Model = preRouted[0]
+	} else if cands, ok := h.routeModels(r.Context(), peek.Model); ok {
+		if len(cands) > 1 {
+			h.dispatchCandidates(w, r, body, peek.Stream, cands)
+			return
+		}
+		body = rewriteModel(body, cands[0])
+		peek.Model = cands[0]
 	}
+
+	h.serveSingleModelChat(w, r, body, peek.Model, peek.Stream)
+}
+
+func (h *Handler) serveSingleModelChat(w http.ResponseWriter, r *http.Request, body []byte, reqModel string, reqStream bool) {
+	// 客户端 IP 提取（按请求传递到 ChatStream，不透传时 upstream 侧忽略）；
+	// 消除早年共享字段方案的并发交叉污染（issue：ClientIP 竞态）。
+	clientIP := upstream.ExtractClientIP(r)
+	var peek struct {
+		Stream bool
+		Model  string
+	}
+	peek.Model, peek.Stream = reqModel, reqStream
 
 	resolved, target, native := h.targetModel(r.Context(), peek.Model)
 	if target != "" {
@@ -740,21 +930,22 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// bareModel 用于选号/粘性/出站 body 重写（前缀是网关侧路由协议，上游只认裸名）。
 	// 裸名 → ("cn", 原串)，CN 现状零回归。
 	realm, bareModel := resolveModel(peek.Model)
-	hidden := h.loadLive().HiddenModels
+	live := h.loadLive()
+	hidden := live.HiddenModels
 	// 测活（见 liveness.go）：钉死一个号只试一次，域跟着那个号走（模型名带它的域前缀），不跨域、不看 models.hidden。
 	pinned := livenessFrom(r.Context())
 	// 跨域负载均衡（pool.cross_realm，热生效）：只管不带前缀的模型名，带前缀的照旧钉死该域。
 	// 改写 realm 为目录里有这个模型的域；两域都有时合池为 ""，下方选号即在两域合池里挑；国内版优先时
 	// 先定成此刻该用的域，选号循环每次再按国内版有没有能接的号重定（cnFirstRealm）。
-	// models.hidden 里只藏了一个域的，当那个域没有这个模型。
+	// models.hidden 与 models.blocked 里只拦了一个域的，当那个域没有这个模型。
 	// tried 这次请求不再选的号：试过的号；客户端密钥绑了分组时，组外的号从一开始就算在里面（选号、排队、
 	// 国内版优先选域、会话粘性都跳过它们）。
 	tried, keyGroups := h.keyScope(r.Context())
 	crossRouted, cnFirst := false, false
-	if mode := h.loadLive().CrossRealm; pinned == "" && bareModel == peek.Model && bareModel != "" && h.cfg.GlobalEnabled && h.cfg.Upstream != nil && crossRealmOn(mode) {
+	if mode := live.CrossRealm; pinned == "" && bareModel == peek.Model && bareModel != "" && h.cfg.GlobalEnabled && h.cfg.Upstream != nil && crossRealmOn(mode) {
 		realm = crossRealmFor(bareModel, func(r, m string) bool {
 			_, hide := hidden[r+":"+m]
-			return !hide && h.cfg.Upstream.RealmHasModel(r, m)
+			return !hide && !live.IsChannelBlocked("workbuddy:"+r, m) && h.cfg.Upstream.RealmHasModel(r, m)
 		})
 		crossRouted = true
 		if realm == "" && mode == livecfg.CrossRealmCNFirst {
@@ -766,21 +957,38 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		modelRate = h.cfg.Upstream.ModelRate(realm, bareModel)
 	}
 
-	// 请求级统计：出口即打一行表格日志（任何路径都会走到）。
-	st := newChatStat(time.Now(), body, peek.Stream)
+	// 请求级统计：出口即打一行表格日志（多候选顺延中间跳由外层统一合并输出）。
+	exec := candidateExecFrom(r.Context())
+	statStart := time.Now()
+	if exec != nil && !exec.reqStart.IsZero() {
+		statStart = exec.reqStart
+	}
+	st := newChatStat(statStart, body, peek.Stream)
 	if tr := requestTraceFrom(r); tr != nil {
-		tr.stat = st
+		if exec == nil || !exec.holdStat {
+			tr.stat = st
+		}
 		// 来源在 ServeHTTP 入口采集（此时才知道开关与请求头），此处转交给统计对象，
 		// 让 stdout 流水行与归档事件共用同一份来源值，两处不会漂移。
 		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
 	}
-	defer st.done()
+	if exec != nil && exec.holdStat {
+		defer func() { exec.lastStat = st }()
+	} else {
+		defer st.done()
+	}
 
 	// models.hidden：点名调用被藏起来的模型直接拒，不选号、不发上游（只藏列表不够，知道名字照样能调）。
 	// 按改写后实际发上游的模型判；跨域合池时上面选域已经避开被藏的域（realm 为 "" 时不会命中）。
 	if _, hide := hidden[realm+":"+bareModel]; hide && pinned == "" {
 		writeOpenAIError(w, http.StatusBadRequest, "model_unavailable",
 			fmt.Sprintf("model %s is hidden by gateway configuration (models.hidden), try another model", peek.Model))
+		st.status, st.outcome = http.StatusBadRequest, reqlog.OutcomeHTTPError
+		return
+	}
+	if realm != "" && live.IsChannelBlocked("workbuddy:"+realm, bareModel) && pinned == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "model_unavailable",
+			fmt.Sprintf("model %s is blocked on channel workbuddy:%s (models.blocked), try another model or channel", peek.Model, realm))
 		st.status, st.outcome = http.StatusBadRequest, reqlog.OutcomeHTTPError
 		return
 	}
@@ -1044,11 +1252,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	// slot 这个请求排队等在途名额的状态（见 waitSlot）。
 	var slot slotWait
+	// 请求级轮转上限：面板按渠道/密钥设置的 max_rotate 比全局配置更小时以它为准。
+	maxRotate := h.cfg.MaxRotate
+	if exec != nil && exec.maxRotate > 0 && exec.maxRotate < maxRotate {
+		maxRotate = exec.maxRotate
+	}
 	// stickyDeadline 本请求为粘性绑定号等待在途名额的截止时刻（零值 = 还没等过）。
 	// 用累计截止而不是「等一次」：SlotFreed 是全局信号，任何号释放都会唤醒等待者，
 	// 一次唤醒就放弃会让绑定号明明 1 秒后就有空位却已经换掉了。等满整体 2s 才降级。
 	var stickyDeadline time.Time
-	for i := 0; i < h.cfg.MaxRotate; i++ {
+	for i := 0; i < maxRotate; i++ {
 		// 在选号之前取：选号和开始等之间放出的名额也能叫醒这个请求。
 		slotFreed := h.cfg.Pool.SlotFreed()
 		if cnFirst {
@@ -1141,7 +1354,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		} else if acct == nil {
 			acct = h.cfg.Pool.PickExcludingForRealmHealthy(tried, bareModel, realm)
 		}
-		if acct == nil && h.waitSlot(r.Context(), slotFreed, &slot, tried, bareModel, realm) {
+		if acct == nil && (exec == nil || !exec.skipSlotWait) && h.waitSlot(r.Context(), slotFreed, &slot, tried, bareModel, realm) {
 			// 能接这个请求的号在途都满了，等到有号放出名额（或到了重看的时刻）：再选一次，不算换号。
 			i--
 			continue
@@ -1216,10 +1429,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.model, time.Since(slot.since).Seconds(), logfmt.Label(acct.UID, acct.Nickname))
 		}
 
-		// token 临近过期 → 先 refresh（失败冷却换号）
+		// token 临近过期 → 先 refresh（单飞内二次确认过期状态，防止并发前后脚重复轮换；失败冷却换号）
 		refreshed := false
 		if acct.NeedsRefresh(h.cfg.RefreshSkew) {
-			if err := h.cfg.Upstream.RefreshToken(acct); err != nil {
+			didRefresh, err := h.cfg.Upstream.RefreshTokenIfNeeded(acct, h.cfg.RefreshSkew)
+			if err != nil {
 				lastErr = err
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
@@ -1233,11 +1447,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			refreshed = true
-			h.cfg.Pool.ClearSessionDead(acct.UID)
-			if err := acct.SaveAtomic(); err != nil {
-				// 刷新成功但落盘失败：下次启动会用旧 token，必须暴露
-				log.Printf("ERR: [server] chat refresh acct=%s: save auth failed: %v", logfmt.Label(acct.UID, acct.Nickname), err)
+			if didRefresh {
+				refreshed = true
+				h.cfg.Pool.ClearSessionDead(acct.UID)
+				if !h.cfg.Upstream.HasSavedRefresh(acct) {
+					if err := acct.SaveAtomic(); err != nil {
+						// 刷新成功但落盘失败：下次启动会用旧 token，必须暴露
+						log.Printf("ERR: [server] chat refresh acct=%s: save auth failed: %v", logfmt.Label(acct.UID, acct.Nickname), err)
+					}
+				}
 			}
 		}
 
@@ -1511,6 +1729,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 上游「200 已开流 + 一帧 error」是真实形态（6004 限流、内容拦截、审核），
 		// 此前在读第一帧之前就 NoteSuccess + 清 11102 负缓存 + 绑粘性 → 被限流的号
 		// 记成健康、粘性把会话钉死在它身上，后续每一轮都打同一个限流号。
+		// 上游已返回 HTTP 200 并开启响应流：无论流式或非流式聚合中途出错，均已产生上游受理/扣费，禁止再跨候选重放。
+		if exec != nil {
+			exec.noFallback = true
+		}
 		if peek.Stream {
 			// 流式：透传结束后立即关闭上游 body，避免 defer 在轮转场景下堆积 fd。
 			st.status = http.StatusOK
@@ -1546,6 +1768,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.outcome = reqlog.OutcomeStreamError
 				st.errMsg = "upstream returned an empty stream (200 with no frames)"
 				log.Printf("WARN: [server] stream acct=%s model=%s: empty upstream stream (200+0 frames)", logfmt.Label(acct.UID, acct.Nickname), bareModel)
+			case upstream.IsOrphanMarkupError(sErr):
+				// 上游只吐出孤立的 DSML 闭合标记（剥离后既无可见正文也无任何 tool_calls）：
+				// StreamHint 已在流尾写 error 帧（Responses 翻成 response.failed，Anthropic
+				// 翻成 error），防止客户端回合静默空转；此处记为 stream_error 供面板排障，
+				// 但不冷却账号（属模型偶发长上下文截断幻觉，非账号限流或失效）。
+				st.status = http.StatusBadGateway
+				st.outcome = reqlog.OutcomeStreamError
+				st.errMsg = fmt.Sprintf("upstream returned %d orphan native tool call closing tag(s) without call body", repair.Orphan())
+				log.Printf("WARN: [server] stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) with empty response (tool names known=%d)",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, repair.Orphan(), len(declaredTools))
 			case errFrame != "":
 				// 上游以 error 帧报错（6004 限流 / 内容拦截 / 审核）：按帧内容分类并
 				// 处置账号——**不记成功、不清 11102 负缓存、不绑粘性**。此前这些动作
@@ -1600,6 +1832,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				log.Printf("WARN: [server] stream acct=%s model=%s: saw %d native tool call block(s) but repaired none (tool names known=%d)",
 					logfmt.Label(acct.UID, acct.Nickname), bareModel, m, len(declaredTools))
 			}
+			if k := repair.Orphan(); k > 0 && !upstream.IsOrphanMarkupError(sErr) {
+				log.Printf("WARN: [server] stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) from assistant text (tool names known=%d)",
+					logfmt.Label(acct.UID, acct.Nickname), bareModel, k, len(declaredTools))
+			}
 			st.ttfb = stats.TTFB()
 			// usage 缺失时保留 chatStat.toks 的 -1 哨兵（观测缺失 → 显示 "-"），
 			// 不写入零值——否则「没观测到 usage」被伪造成「测得 0 token」，
@@ -1633,12 +1869,38 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 只在「没有结构化 tool_calls」且「finish_reason 为 stop」时生效（见 dsml.go）；
 		// 名单为空时走弱判定（tools 声明在中转环节丢失是常态）。
 		mrepair := upstream.RepairAggregatedResponse(resp, declaredTools, true)
+		if mrepair.OrphanOnly() {
+			credit, _, hasCredit := usageCreditTotal(resp)
+			if usage, ok := resp["usage"].(map[string]any); ok {
+				if hit, miss, okC := upstream.UsageCacheTokens(usage); okC {
+					st.cacheHit, st.cacheMiss, st.hasCache = int64(hit), int64(miss), true
+				}
+			}
+			recordAttempt(acct.UID, usageDeltaFromResponse(resp), credit, hasCredit, attemptStarted, 0)
+			if hasCredit {
+				st.credit = credit
+				st.hasCredit = true
+			}
+			msg := fmt.Sprintf("upstream returned %d orphan native tool call closing tag(s) without call body", mrepair.Orphan())
+			log.Printf("WARN: [server] non-stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) with empty response (tool names known=%d)",
+				logfmt.Label(acct.UID, acct.Nickname), bareModel, mrepair.Orphan(), len(declaredTools))
+			writeOpenAIError(w, http.StatusBadGateway, "upstream_parse", msg)
+			st.status = http.StatusBadGateway
+			st.outcome = reqlog.OutcomeHTTPError
+			st.toks = completionTokens(resp)
+			st.errMsg = msg
+			return
+		}
 		if n := mrepair.Converted(); n > 0 {
 			log.Printf("INFO: [server] non-stream model=%s: repaired %d native tool call(s) from assistant text (tool names known=%d)",
 				bareModel, n, len(declaredTools))
 		} else if m := mrepair.Seen(); m > 0 {
 			log.Printf("WARN: [server] non-stream model=%s: saw %d native tool call block(s) but repaired none (tool names known=%d)",
 				bareModel, m, len(declaredTools))
+		}
+		if k := mrepair.Orphan(); k > 0 {
+			log.Printf("WARN: [server] non-stream acct=%s model=%s: stripped %d orphan native tool call closing tag(s) from assistant text (tool names known=%d)",
+				logfmt.Label(acct.UID, acct.Nickname), bareModel, k, len(declaredTools))
 		}
 		if rememberTurn {
 			h.turns.Remember(sessKey, turn, chatMeta.ConversationRequestID, upstream.ResponseToolCallIDs(resp))
@@ -1887,6 +2149,9 @@ func (h *Handler) busyError(sw *slotWait) (msg, hint string) {
 // 否则是空 map 和 nil。
 func (h *Handler) keyScope(ctx context.Context) (map[string]bool, []string) {
 	if k := principalFrom(ctx).key; k != nil && len(k.Groups) > 0 {
+		if h.cfg.Pool == nil {
+			return map[string]bool{}, k.Groups
+		}
 		return h.cfg.Pool.UIDsOutsideGroups(k.Groups), k.Groups
 	}
 	return map[string]bool{}, nil
@@ -2101,6 +2366,15 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 				d = uerr.RetryAfter
 			}
 			h.cfg.Pool.Cooldown(uid, pool.CoolSoft, d, reason)
+			return
+		}
+		// 14024 模型池额度上限：账号本身及其他模型仍健康，仅冷却 (账号, 模型)，不把整号出池。
+		if upstream.IsModelPoolLimit(body) && model != "" {
+			d := h.softCooldown()
+			if uerr != nil && uerr.RetryAfter > 0 {
+				d = uerr.RetryAfter
+			}
+			h.cfg.Pool.CooldownModel(uid, model, d, reason)
 			return
 		}
 		// body 无重置文案但带 Retry-After 头 → 冷却到该时刻（不做指数堆加）。

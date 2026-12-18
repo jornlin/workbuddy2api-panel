@@ -4,7 +4,10 @@
 
 // 账号池的状态推导、筛选与排序（纯函数，见 accounts.test.ts）。
 import { dur, fmtLocalDateTime, formatLatency, timeMs } from './format'
-import type { Account, LivenessResult, Model, Overview, RateLimitedModel } from './types'
+import { isChannelBlockedModel, isGroupBlockedModel } from './models'
+import { globMatch } from './routes'
+import { parseModelTarget, publicModelId } from './targets'
+import type { Account, Group, LivenessResult, Model, Overview, ProviderCheckinStatus, RateLimitedModel } from './types'
 
 /**
  * paused = 暂停选号：不参与选号，但签到 / 活跃上报 / 保活 / 刷新余额照常；
@@ -127,33 +130,122 @@ export function creditsText(credits: number | null | undefined, total: number | 
   return total && total > 0 ? credits + ' / ' + total : String(credits)
 }
 
-/** 池内合计（统计卡）与最高余额（没有总额的号按它算进度）：不限量的号不计入，单独计数 */
-export function poolCredits(list: Account[]) {
+export interface CheckinResp {
+  checkin_done: boolean
+  checkin_message?: string
+  enterprise?: boolean
+  credits?: number
+  credits_total?: number
+  balance_error?: string
+}
+
+/** 单号签到与余额刷新各有结果，HTTP 200 只表示面板处理完了请求。 */
+export function checkinNotice(r: CheckinResp) {
+  const balanceError = r.balance_error ? `，刷新余额失败：${r.balance_error}` : ''
+  if (r.enterprise) return { level: 'warning', text: (r.checkin_message || '企业账号跳过签到') + balanceError } as const
+  if (!r.checkin_done) {
+    const reason = r.checkin_message ? `：${r.checkin_message}` : ''
+    return { level: 'danger', text: '签到失败' + reason + balanceError } as const
+  }
+  const title = r.checkin_message ? '今日已签到' : '签到成功'
+  if (balanceError) return { level: 'warning', text: title + balanceError } as const
+  const credits = r.credits != null ? '，积分 ' + creditsText(r.credits, r.credits_total) : ''
+  return { level: 'success', text: title + credits } as const
+}
+
+/** 池内合计（统计卡）与最高余额（没有总额的号按它算进度）：已禁用账号不计入；不限量的号单独计数 */
+export function poolCredits(list: readonly Account[]) {
   let remain = 0, total = 0, unlimited = 0, max = 1
   for (const a of list) {
+    if (a.disabled) continue
     if (isUnlimited(a)) { unlimited++; continue }
-    remain += a.credits || 0
-    total += a.credits_total || 0
-    max = Math.max(max, a.credits || 0)
+    const c = Number.isFinite(a.credits) ? Math.max(0, Number(a.credits)) : 0
+    const t = Number.isFinite(a.credits_total) ? Math.max(0, Number(a.credits_total)) : 0
+    remain += c
+    total += t
+    max = Math.max(max, c)
   }
   return { remain, total, unlimited, max }
+}
+
+export interface AccountStateCounts {
+  total: number
+  healthy: number
+  cooling: number
+  disabled: number
+  paused: number
+  blocked: number
+}
+
+/** 统计一组 WorkBuddy 账号各健康状态数量，口径与后端总览一致 */
+export function summarizeAccountStates(list: readonly Account[], fetchedAt: number): AccountStateCounts {
+  const out: AccountStateCounts = { total: list.length, healthy: 0, cooling: 0, disabled: 0, paused: 0, blocked: 0 }
+  for (const a of list) {
+    switch (accountHealth(a, fetchedAt).state) {
+      case 'ok': out.healthy++; break
+      case 'cooling': out.cooling++; break
+      case 'disabled': out.disabled++; break
+      case 'paused': out.paused++; break
+      case 'blocked': out.blocked++; break
+    }
+  }
+  return out
+}
+
+export interface RealmSummary extends AccountStateCounts {
+  realm: 'cn' | 'global'
+  remain: number
+  creditsTotal: number
+  unlimited: number
+}
+
+/** 按国内版（cn）与国际版（global）分开统计 WorkBuddy 账号数、可用数与剩余/总积分（排除已禁用账号） */
+export function summarizeWorkBuddyByRealm(list: readonly Account[], fetchedAt: number): {
+  cn: RealmSummary
+  global: RealmSummary
+  hasBoth: boolean
+} {
+  const cnList: Account[] = []
+  const globalList: Account[] = []
+  for (const a of list) {
+    if (a.realm === 'global') globalList.push(a)
+    else cnList.push(a)
+  }
+  const build = (realm: 'cn' | 'global', items: Account[]): RealmSummary => {
+    const counts = summarizeAccountStates(items, fetchedAt)
+    const credits = poolCredits(items)
+    return {
+      realm,
+      ...counts,
+      remain: credits.remain,
+      creditsTotal: credits.total,
+      unlimited: credits.unlimited,
+    }
+  }
+  return {
+    cn: build('cn', cnList),
+    global: build('global', globalList),
+    hasBoth: cnList.length > 0 && globalList.length > 0,
+  }
 }
 
 /** 积分进度百分比：不限量为满；有总额按 剩余/总额；旧数据没有总额时按池内最高 = 100% */
 export function creditPercent(a: Account, poolMax: number): number {
   if (isUnlimited(a)) return 100
-  const c = a.credits || 0
+  const c = Number.isFinite(a.credits) ? Math.max(0, Number(a.credits)) : 0
   if (a.credits_total && a.credits_total > 0) return Math.min(100, Math.round((c / a.credits_total) * 100))
-  return Math.round((c / Math.max(1, poolMax)) * 100)
+  return Math.min(100, Math.round((c / Math.max(1, poolMax)) * 100))
 }
 
-export type AccountSortKey = 'name' | 'credits' | 'errors' | 'last_success'
+export type AccountSortKey = 'name' | 'priority' | 'credits' | 'errors' | 'last_success'
 
 export type AccountSortDirection = 'ascending' | 'descending'
 
 /** 卡片视图的排序选项：卡片没有表头可点，用下拉选；值是「排序键:方向」，default = 接口返回的原顺序 */
 export const CARD_SORT_OPTIONS: { id: string; label: string }[] = [
   { id: 'default', label: '默认顺序' },
+  { id: 'priority:ascending', label: '优先级从高到低' },
+  { id: 'priority:descending', label: '优先级从低到高' },
   { id: 'credits:descending', label: '积分从多到少' },
   { id: 'credits:ascending', label: '积分从少到多' },
   { id: 'errors:descending', label: '失败从多到少' },
@@ -227,16 +319,17 @@ export function sortAccounts(list: Account[], key: AccountSortKey | null, desc: 
   const val = (a: Account): number | string => {
     switch (key) {
       case 'name': return accountName(a).toLowerCase()
+      case 'priority': return a.priority ?? 0
       case 'credits': return a.credits ?? -1
       case 'errors': return a.err_total || 0
       case 'last_success': return timeMs(a.last_success) ?? 0
     }
   }
-  const out = [...list].sort((x, y) => {
+  const factor = desc ? -1 : 1
+  return [...list].sort((x, y) => {
     const a = val(x), b = val(y)
-    return a < b ? -1 : a > b ? 1 : 0
+    return (a < b ? -1 : a > b ? 1 : 0) * factor
   })
-  return desc ? out.reverse() : out
 }
 
 /** 上次测活的一句话：「通 · 首字 1.2s · 共 2.3s」「不通（429）：原因」 */
@@ -247,10 +340,72 @@ export function livenessSummary(r: LivenessResult): string {
   return '不通' + (r.status ? '（' + r.status + '）' : '') + (r.error ? '：' + r.error : '')
 }
 
-/** 单测弹窗里能换的模型：这个号所在域的目录（企业专属的只给企业号），去掉「cn:」「global:」前缀 */
-export function livenessModels(models: Model[], a: Pick<Account, 'realm' | 'enterprise'>): string[] {
-  const prefix = (a.realm === 'global' ? 'global' : 'cn') + ':'
-  return models.filter((m) => m.id.startsWith(prefix) && (!m.enterprise_only || a.enterprise)).map((m) => m.id.slice(prefix.length))
+export interface ModelBlockContext {
+  channelBlocked?: readonly string[]
+  hidden?: ReadonlySet<string>
+  groups?: readonly Pick<Group, 'id' | 'blocked_models'>[]
+}
+
+/** 单测弹窗里能换的模型：这个号所在域的目录（企业专属的只给企业号），过滤掉渠道禁用、对外隐藏、所属分组屏蔽与单号手动屏蔽，去掉「cn:」「global:」前缀 */
+export function livenessModels(
+  models: Model[],
+  a: Pick<Account, 'realm' | 'enterprise' | 'groups' | 'blocked_models'>,
+  ctx?: ModelBlockContext,
+): string[] {
+  const region = a.realm === 'global' ? 'global' : 'cn'
+  const prefix = region + ':'
+  const target = 'workbuddy:' + region
+  return models
+    .filter((m) => {
+      if (!m.id.startsWith(prefix) || (m.enterprise_only && !a.enterprise)) return false
+      if (ctx?.hidden?.has(m.id)) return false
+      if (ctx?.channelBlocked?.length && isChannelBlockedModel(m.id, ctx.channelBlocked)) return false
+      const native = m.id.slice(prefix.length)
+      if (ctx?.groups?.length && isGroupBlockedModel(target, native, a.groups, ctx.groups)) return false
+      if ((a.blocked_models || []).some((b) => !b.auto && !!b.model?.trim() && globMatch(b.model.trim(), native))) return false
+      return true
+    })
+    .map((m) => m.id.slice(prefix.length))
+}
+
+export interface ProviderBlockableAccount {
+  groups?: readonly string[]
+  blocked_models?: readonly string[]
+  auto_blocked_models?: readonly { model: string }[]
+}
+
+/** 判断平台账号下的完整模型名（如 traework:cn:glm-5.4）是否已被渠道禁用、对外隐藏、所属分组或该号名单屏蔽 */
+export function isProviderAccountModelBlocked(
+  publicId: string,
+  account: ProviderBlockableAccount,
+  ctx?: ModelBlockContext & { includeAuto?: boolean },
+): boolean {
+  const { target, native } = parseModelTarget(publicId)
+  if (!target || !native) return false
+  const full = publicModelId(target, native)
+  if (ctx?.hidden?.has(full)) return true
+  if (ctx?.channelBlocked?.length && isChannelBlockedModel(full, ctx.channelBlocked)) return true
+  if (ctx?.groups?.length && isGroupBlockedModel(target, native, account.groups, ctx.groups)) return true
+  if ((account.blocked_models || []).some((p) => !!p.trim() && globMatch(p.trim(), full))) return true
+  if (ctx?.includeAuto && (account.auto_blocked_models || []).some((b) => b.model.trim().toLowerCase() === full.toLowerCase())) return true
+  return false
+}
+
+/** 平台账号单号测活可选模型：按完整模型名去重，并过滤掉渠道禁用、对外隐藏、分组屏蔽与单号手动屏蔽（保留上游自动屏蔽项以便测活通过后自动解除） */
+export function providerLivenessModels<M extends { id: string }>(
+  models: readonly M[],
+  target: string,
+  account: ProviderBlockableAccount,
+  ctx?: ModelBlockContext,
+): [string, M][] {
+  const dedup = new Map<string, M>()
+  for (const m of models) {
+    const id = publicModelId(target, m.id)
+    if (!dedup.has(id) && !isProviderAccountModelBlocked(id, account, { ...ctx, includeAuto: false })) {
+      dedup.set(id, m)
+    }
+  }
+  return [...dedup.entries()]
 }
 
 /** 号的分组和优先级一行（卡片、账号表）：「分组 主力、备用 · 优先级 3」；没分组、优先级是 0 时为空。nameOf 查不到的分组不列 */
@@ -259,12 +414,122 @@ export function groupLine(a: Pick<Account, 'groups' | 'priority'>, nameOf: (id: 
   return [names.length ? '分组 ' + names.join('、') : '', a.priority ? '优先级 ' + a.priority : ''].filter(Boolean).join(' · ')
 }
 
-/** 优先级的上限（pool.MaxPriority），下限 0 */
+/** 优先级的下限与上限（pool.MinPriority / pool.MaxPriority），默认 0，越小越先用 */
+export const MIN_PRIORITY = -99
 export const MAX_PRIORITY = 99
 
-/** 账号表多选后的批量操作（POST /panel/api/accounts/batch），菜单按这个顺序列 */
+/** 账号表多选后的批量操作（POST /panel/api/accounts/batch），菜单按这个顺序列；checkin 仅平台账号批量支持 */
 export type BatchAction =
-  | 'liveness' | 'pause' | 'resume' | 'join_group' | 'leave_group' | 'priority' | 'block_models' | 'unblock_models' | 'revive' | 'disable' | 'remove'
+  | 'checkin' | 'liveness' | 'pause' | 'resume' | 'join_group' | 'leave_group' | 'priority' | 'block_models' | 'unblock_models' | 'revive' | 'disable' | 'remove'
+
+/** 北京时间自然日 YYYY-MM-DD，与网关签到日切一致 */
+export function cstDay(nowMs: number): string {
+  return new Date(nowMs + 8 * 3600_000).toISOString().slice(0, 10)
+}
+
+/** 平台账号是否支持网关每日签到（当前仅 Trae 国内版开放官方桌面端每日签到接口） */
+export function supportsProviderCheckin(targets: readonly string[]): boolean {
+  return targets.includes('traework:cn') || targets.includes('traecode:cn')
+}
+
+/** 平台账号是否支持手动领取商汤小浣熊移动端登录 3000 积分奖励 */
+export function supportsRaccoonMobileReward(targets: readonly string[]): boolean {
+  return targets.includes('raccoon:cn')
+}
+
+/** 商汤小浣熊移动端登录奖励是否已领取完成（或已确认领过） */
+export function raccoonMobileRewardDone(r?: { status?: string }): boolean {
+  return r?.status === 'granted' || r?.status === 'already_granted'
+}
+
+/** 将官方桌面端 auth.json / desktop-device-identity.json 常见字段映射为面板标准凭证对象。 */
+export function normalizeRaccoonCredentialInput(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...raw }
+  if (!out.org_code && typeof raw.office_identity === 'string' && raw.office_identity && raw.office_identity !== 'personal') {
+    out.org_code = raw.office_identity
+  }
+  if (!out.device_id) {
+    if (typeof raw.clientDeviceId === 'string' && raw.clientDeviceId) out.device_id = raw.clientDeviceId
+    else if (typeof raw.client_device_id === 'string' && raw.client_device_id) out.device_id = raw.client_device_id
+  }
+  if (!out.os_version) {
+    if (typeof raw.osVersion === 'string' && raw.osVersion) out.os_version = raw.osVersion
+    else if (typeof raw.os_version === 'string' && raw.os_version) out.os_version = raw.os_version
+  }
+  if (!out.machine_os && typeof raw.os === 'string' && raw.os) {
+    out.machine_os = raw.os
+  }
+  if (!out.machine_hostname && typeof raw.deviceName === 'string' && raw.deviceName) {
+    out.machine_hostname = raw.deviceName
+  }
+  const rawExp = out.expires_at ?? raw.expiresAt
+  if (rawExp !== undefined && rawExp !== null && rawExp !== '') {
+    let sec: number | null = null
+    if (typeof rawExp === 'number' && Number.isFinite(rawExp)) {
+      sec = rawExp
+    } else if (typeof rawExp === 'string') {
+      const trimmed = rawExp.trim()
+      if (/^\d+$/.test(trimmed)) {
+        sec = Number(trimmed)
+      } else {
+        const parsed = Date.parse(trimmed)
+        if (Number.isFinite(parsed)) sec = parsed
+      }
+    }
+    if (sec != null && sec > 0) {
+      out.expires_at = sec > 1e12 ? Math.floor(sec / 1000) : Math.floor(sec)
+    } else if (typeof out.expires_at === 'string') {
+      delete out.expires_at
+    }
+  }
+  return out
+}
+
+const TRAE_STORAGE_DID_PREFIX = 'iCubeAuthInfo://icube-dc:'
+
+/**
+ * 从用户粘贴的文本（纯数字、iCubeAuthInfo://icube-dc:<did> 键名或整份 storage.json）中提取唯一的 15～19 位正整数 did；
+ * 若包含该前缀但无法唯一提取合法数字，原样返回以交由后端给出具体校验报错。
+ */
+export function normalizeTraeDeviceIdInput(raw: string): string {
+  const s = raw.trim()
+  if (!s || /^[1-9]\d{14,18}$/.test(s)) return s
+  const ids = new Set<string>()
+  if (s.startsWith('{')) {
+    try {
+      const obj = JSON.parse(s) as unknown
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        for (const k of Object.keys(obj)) {
+          if (k.startsWith(TRAE_STORAGE_DID_PREFIX)) ids.add(k.slice(TRAE_STORAGE_DID_PREFIX.length).trim())
+        }
+      }
+    } catch { /* 非完整 JSON 走下方键名提取 */ }
+  }
+  if (!ids.size) {
+    for (const m of s.matchAll(/iCubeAuthInfo:\/\/icube-dc:(\d+)/g)) ids.add(m[1])
+  }
+  if (ids.size === 1) {
+    const [only] = ids
+    if (/^[1-9]\d{14,18}$/.test(only)) return only
+  }
+  return raw
+}
+
+export function providerCheckinDoneToday(c: ProviderCheckinStatus | undefined, nowMs: number): boolean {
+  return !!c && c.day === cstDay(nowMs) && (c.status === 'claimed' || c.status === 'already')
+}
+
+export function providerCheckinSummary(c: ProviderCheckinStatus): string {
+  const unit = c.unit || 'credits'
+  const parts: string[] = []
+  if (c.credits != null && c.credits > 0) parts.push(`+${c.credits}`)
+  if (c.extra_credits != null && c.extra_credits > 0) parts.push(`额外 +${c.extra_credits}`)
+  const reward = parts.length ? `（${parts.join('，')} ${unit}）` : ''
+  if (c.status === 'claimed') return `签到成功${reward}`
+  if (c.status === 'already') return `今日已签到${reward}`
+  if (c.status === 'unavailable') return c.message || '官方未开放每日签到'
+  return `签到失败：${c.message || '未知错误'}`
+}
 
 /** 要先填参数的批量操作：模型名（加、删不接的模型）、分组（加进、退出）、优先级 */
 export function batchParam(action: BatchAction): 'models' | 'group' | 'priority' | null {

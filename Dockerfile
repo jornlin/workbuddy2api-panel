@@ -4,15 +4,11 @@
 FROM --platform=$BUILDPLATFORM node:24-alpine AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
-# 国内网络加速（本机构建）：npm 走 npmmirror；ARG 可在构建时覆盖
-ARG NPM_REGISTRY=https://registry.npmmirror.com
-RUN npm config set registry $NPM_REGISTRY  && npm ci --no-audit --no-fund
+RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
-# 国内网络加速（本机构建）：Go 模块走 goproxy.cn，跳过 sumdb 校验
-ENV GOPROXY=https://goproxy.cn,direct GOSUMDB=off
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY third_party/req/ third_party/req/
@@ -35,10 +31,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/credit ./cmd/credit
 
 FROM alpine:3.20
-# python3：login.sh 的 JSON 解析 / 签到 / 落盘；bash：shell 脚本体。
-# 国内网络加速（本机构建）：apk 源换阿里云；依赖列表与上游保持一致
-RUN sed -i 's#https://dl-cdn.alpinelinux.org#https://mirrors.aliyun.com#g' /etc/apk/repositories \
- && apk add --no-cache wget ca-certificates tzdata python3 bash gcompat libstdc++ proxychains-ng \
+# python3：login.sh 的 JSON 解析 / 落盘；bash：shell 脚本体。
+RUN apk add --no-cache wget ca-certificates tzdata python3 bash gcompat libstdc++ proxychains-ng \
  && adduser -D -u 10001 app \
  && mkdir -p /app/auths /app/data \
  && ln -s /app/data/qoder-umid/sdk /home/app/.config \

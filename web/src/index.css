@@ -9,9 +9,135 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* 标签（Chip）是短词，表格列被挤窄时也不要把「限流冷却 · 7分04秒」折成几行 */
+/* 保留 HeroUI v3 原版浅冷灰画布、浮起白卡阴影与明快绿/橙/红/蓝配色，仅做精准可读性与控件边界补强：
+   - 保持 --background / --surface / --surface-shadow / --success / --warning / --danger 原始观感；
+   - 仅微调次级文字与深色报错红对比度，并为浅色复选框/单选框与明暗表单框补足边界；
+   - 浅色纯文本语义色（.text-warning / .text-success / .text-danger）独立提高白底可读性，不压暗进度条、圆点与柔和胶囊的亮色。 */
+:root,
+.light,
+[data-theme="light"] {
+  --muted: oklch(0.49 0.014 286);
+
+  --field-border-width: 1px;
+  --border-width-field: 1px;
+  --field-placeholder: var(--muted);
+  --field-border: oklch(0.87 0.005 286);
+  --field-border-hover: oklch(0.75 0.007 286);
+
+  /* 图表分类色：dataviz 8 槽固定色板（第 9 个起归入「其他」） */
+  --viz-1: #2a78d6;
+  --viz-2: #eb6834;
+  --viz-3: #1baf7a;
+  --viz-4: #eda100;
+  --viz-5: #e87ba4;
+  --viz-6: #008300;
+  --viz-7: #4a3aa7;
+  --viz-8: #e34948;
+  --viz-other: var(--muted);
+}
+
+.dark,
+[data-theme="dark"] {
+  --muted: oklch(0.74 0.014 286);
+  --danger: oklch(0.68 0.195 25);
+
+  --field-border-width: 1px;
+  --border-width-field: 1px;
+  --field-placeholder: var(--muted);
+  --field-border: oklch(0.35 0.008 286);
+  --field-border-hover: oklch(0.46 0.01 286);
+
+  --viz-1: #3987e5;
+  --viz-2: #d95926;
+  --viz-3: #199e70;
+  --viz-4: #c98500;
+  --viz-5: #d55181;
+  --viz-6: #008300;
+  --viz-7: #9085e9;
+  --viz-8: #e66767;
+}
+
+/* 浅色模式下纯文本语义色保持鲜亮且清晰可读，不压暗进度条、柔和胶囊与圆点的原版 --warning / --success / --danger */
+:root:not(.dark):not([data-theme="dark"]) .text-warning {
+  color: oklch(0.57 0.165 56);
+}
+:root:not(.dark):not([data-theme="dark"]) .text-success {
+  color: oklch(0.52 0.16 150);
+}
+:root:not(.dark):not([data-theme="dark"]) .text-danger {
+  color: oklch(0.56 0.22 25.5);
+}
+
 @layer components {
-  .chip { white-space: nowrap; }
+  /* 标签（Chip）是短词，表格列被挤窄时也不要把「限流冷却 · 7分04秒」折成几行 */
+  .chip {
+    white-space: nowrap;
+  }
+
+  /* 中文多行说明文字放宽至舒适行高，避免 1.33 过紧 */
+  .description {
+    line-height: 1.55;
+  }
+
+  /* 进度条收细为 4px 精密轨道；无标签时去掉空行 gap，避免外层 role=progressbar 虚高到 8px */
+  .progress-bar:not(:has([data-slot="label"], .progress-bar__output)) {
+    grid-template-areas: "track";
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .progress-bar .progress-bar__track {
+    height: 0.25rem;
+    border-radius: 9999px;
+  }
+  .progress-bar .progress-bar__fill {
+    border-radius: 9999px;
+  }
+
+  /* 占位文字统一继承达标后的 --muted，且关闭浏览器默认半透明衰减 */
+  .search-field__input::placeholder,
+  .input::placeholder,
+  .textarea::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+
+  /* 明暗模式下未选中复选框/单选框描边清晰可辨，并保证稳定点击热区 */
+  .checkbox__control,
+  .radio__control {
+    border-width: 1.5px;
+    border-color: color-mix(in oklab, var(--foreground) 34%, transparent);
+    background-color: var(--field-background);
+  }
+  .checkbox[data-hovered="true"] .checkbox__control,
+  .radio[data-hovered="true"] .radio__control {
+    border-color: color-mix(in oklab, var(--foreground) 52%, transparent);
+  }
+
+  /* 移动端横向可滚动 Tabs：圆钮实底占位 + 滚动内容边缘渐隐，确保文字抵达按钮前平滑淡出、不半字压边 */
+  .tabs__list-container > .tabs__list-container__scroll-prev,
+  .tabs__list-container > .tabs__list-container__scroll-next {
+    width: 1.75rem;
+    height: 1.75rem;
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.12);
+    color: var(--foreground);
+  }
+  .tabs__list-container:has([data-right-scroll="true"]) > .tabs__list-container__scroller {
+    padding-inline-end: 2.5rem;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 4.25rem), transparent calc(100% - 2rem));
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 4.25rem), transparent calc(100% - 2rem));
+  }
+  .tabs__list-container:has([data-left-scroll="true"]) > .tabs__list-container__scroller {
+    padding-inline-start: 2.5rem;
+    -webkit-mask-image: linear-gradient(to right, transparent 2rem, #000 4.25rem, #000 100%);
+    mask-image: linear-gradient(to right, transparent 2rem, #000 4.25rem, #000 100%);
+  }
+  .tabs__list-container:has([data-left-right-scroll="true"]) > .tabs__list-container__scroller {
+    padding-inline: 2.5rem;
+    -webkit-mask-image: linear-gradient(to right, transparent 2rem, #000 4.25rem, #000 calc(100% - 4.25rem), transparent calc(100% - 2rem));
+    mask-image: linear-gradient(to right, transparent 2rem, #000 4.25rem, #000 calc(100% - 4.25rem), transparent calc(100% - 2rem));
+  }
 
   /* 桌面端可折叠侧栏平滑过渡（宽度、文字淡出与悬浮操作栏居中偏移联动，遵循系统减少动态偏好） */
   .wb-layout {
@@ -70,30 +196,4 @@
   .wb-floating-bar {
     transition: none;
   }
-}
-
-/* 图表分类色：dataviz 参考色板的 8 个槽位，固定顺序分配、不循环（第 9 个起归入「其他」）。
-   明暗各一套，均按 HeroUI 默认主题的卡片底色（浅 #ffffff / 深 #18181b）跑过色觉与对比度校验。
-   HeroUI 默认主题只有状态色，状态色不拿来区分数据系列，所以图表单独给。 */
-:root {
-  --viz-1: #2a78d6;
-  --viz-2: #eb6834;
-  --viz-3: #1baf7a;
-  --viz-4: #eda100;
-  --viz-5: #e87ba4;
-  --viz-6: #008300;
-  --viz-7: #4a3aa7;
-  --viz-8: #e34948;
-  --viz-other: var(--muted);
-}
-.dark,
-[data-theme="dark"] {
-  --viz-1: #3987e5;
-  --viz-2: #d95926;
-  --viz-3: #199e70;
-  --viz-4: #c98500;
-  --viz-5: #d55181;
-  --viz-6: #008300;
-  --viz-7: #9085e9;
-  --viz-8: #e66767;
 }

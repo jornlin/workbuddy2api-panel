@@ -16,17 +16,24 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/yreidev/workbuddy2api-panel/internal/glob"
+	"github.com/yreidev/workbuddy2api-panel/internal/targets"
 )
 
-// MaxPriority 优先级的上限，下限是 0（默认）。
-const MaxPriority = 99
+// MinPriority、MaxPriority 优先级的下限与上限（默认 0，越小越先用；负数可单独提权而无需改动其余默认号）。
+const (
+	MinPriority = -99
+	MaxPriority = 99
+)
 
 // Group 一个账号分组。
 type Group struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Note      string    `json:"note,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Note          string    `json:"note,omitempty"`
+	BlockedModels []string  `json:"blocked_models,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // GroupView 面板列表里的分组：带组里有几个号。
@@ -68,18 +75,27 @@ func (p *Pool) HasGroup(id string) bool {
 
 // CreateGroup 建一个分组。name、note 由调用方整理、校验过。
 func (p *Pool) CreateGroup(name, note string) (Group, error) {
+	return p.CreateGroupWithBlocked(name, note, nil)
+}
+
+// CreateGroupWithBlocked 建一个分组并设置这组号不接的模型列表（blocked 由调用方校验去重）。
+func (p *Pool) CreateGroupWithBlocked(name, note string, blocked []string) (Group, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.nameTakenLocked(name, "") {
 		return Group{}, ErrGroupNameTaken
 	}
-	g := Group{ID: "g" + strings.ToLower(rand.Text()[:10]), Name: name, Note: note, CreatedAt: time.Now()}
+	var bm []string
+	if len(blocked) > 0 {
+		bm = slices.Clone(blocked)
+	}
+	g := Group{ID: "g" + strings.ToLower(rand.Text()[:10]), Name: name, Note: note, BlockedModels: bm, CreatedAt: time.Now()}
 	p.groups = append(p.groups, g)
 	p.dirty.Store(true)
 	return g, nil
 }
 
-// UpdateGroup 改分组的名字和备注；号和密钥按 id 认分组，改名不影响它们。
+// UpdateGroup 改分组的名字和备注（保留已有的 blocked_models 不变）；号和密钥按 id 认分组，改名不影响它们。
 func (p *Pool) UpdateGroup(id, name, note string) (Group, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -93,6 +109,69 @@ func (p *Pool) UpdateGroup(id, name, note string) (Group, error) {
 	p.groups[i].Name, p.groups[i].Note = name, note
 	p.dirty.Store(true)
 	return p.groups[i], nil
+}
+
+// UpdateGroupWithBlocked 改分组的名字、备注及这组号不接的模型列表（整份替换 blocked_models）。
+func (p *Pool) UpdateGroupWithBlocked(id, name, note string, blocked []string) (Group, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := p.groupIndexLocked(id)
+	if i < 0 {
+		return Group{}, ErrGroupNotFound
+	}
+	if p.nameTakenLocked(name, id) {
+		return Group{}, ErrGroupNameTaken
+	}
+	p.groups[i].Name, p.groups[i].Note = name, note
+	if len(blocked) > 0 {
+		p.groups[i].BlockedModels = slices.Clone(blocked)
+	} else {
+		p.groups[i].BlockedModels = nil
+	}
+	p.dirty.Store(true)
+	return p.groups[i], nil
+}
+
+// MatchGroupBlockedPattern 判断分组屏蔽模式是否命中指定 target 与原生模型名：
+// 显式带渠道前缀（如 global:deepseek-*、traework:cn:glm-*）仅匹配对应 target；不带渠道前缀匹配全部渠道。
+func MatchGroupBlockedPattern(pattern, target, native string) bool {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" || native == "" {
+		return false
+	}
+	if t, pat, explicit := targets.Parse(pattern); explicit {
+		return t == target && pat != "" && glob.Match(pat, native)
+	}
+	return glob.Match(pattern, native)
+}
+
+// GroupBlocksModel 报告给定分组 id 列表中是否有分组屏蔽了 (target, native) 模型。
+func (p *Pool) GroupBlocksModel(groupIDs []string, target, native string) (groupName, pattern string, blocked bool) {
+	if len(groupIDs) == 0 || native == "" {
+		return "", "", false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.groupBlocksModelLocked(groupIDs, target, native)
+}
+
+func (p *Pool) groupBlocksModelLocked(groupIDs []string, target, native string) (groupName, pattern string, blocked bool) {
+	if len(groupIDs) == 0 || native == "" || len(p.groups) == 0 {
+		return "", "", false
+	}
+	for _, gid := range groupIDs {
+		idx := p.groupIndexLocked(gid)
+		if idx < 0 {
+			continue
+		}
+		g := p.groups[idx]
+		for _, pat := range g.BlockedModels {
+			if MatchGroupBlockedPattern(pat, target, native) {
+				return g.Name, pat, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 // DeleteGroup 删分组，组里的号退出这个组。还有密钥在用这个组时由调用方先拦下（删了密钥就变成不限）。
@@ -152,7 +231,7 @@ func (p *Pool) JoinGroup(uid, id string, leave bool) (bool, error) {
 	return true, nil
 }
 
-// SetPriority 改号的优先级（0～MaxPriority，由调用方校验）。号不存在返回 false。
+// SetPriority 改号的优先级（MinPriority～MaxPriority，由调用方校验）。号不存在返回 false。
 func (p *Pool) SetPriority(uid string, n int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

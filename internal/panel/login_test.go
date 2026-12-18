@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/yreidev/workbuddy2api-panel/internal/pool"
+	"github.com/yreidev/workbuddy2api-panel/internal/scheduler"
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream"
 	"github.com/yreidev/workbuddy2api-panel/internal/upstream/upstreamtest"
 )
@@ -205,7 +206,7 @@ func TestLoginStart(t *testing.T) {
 			h.Get("X-Custom-Channel-Id") != "unknown" || h.Get("X-Domain") != loginCNHost {
 			t.Fatalf("发起授权的头不对: %v", h)
 		}
-		if ua := h.Get("User-Agent"); !strings.Contains(ua, "WorkBuddy/5.11.3") || !strings.Contains(ua, "CLI/") {
+		if ua := h.Get("User-Agent"); !strings.Contains(ua, "WorkBuddy/5.13.1") || !strings.Contains(ua, "CLI/") {
 			t.Fatalf("国内版后台服务 UA 不对: %q", ua)
 		}
 		if id := h.Get("X-Request-ID"); len(id) != 32 {
@@ -363,11 +364,14 @@ func TestLoginPollBadAccount(t *testing.T) {
 // 国内版个人号成功：落盘 cn、进池、签到一次、查余额，会话删除。
 func TestLoginPollCNPersonalSuccess(t *testing.T) {
 	p, up, dir := newLoginPanel(t)
+	p.cfg.Scheduler = scheduler.New(scheduler.Config{Pool: p.cfg.Pool, ExpiringSoonWindow: 48 * time.Hour})
+	endStr := time.Now().In(time.FixedZone("CST", 8*3600)).Add(24 * time.Hour).Format("2006-01-02 15:04:05")
 	loginRouteState(up, loginCNHost, "st-cn", "https://auth.example/c")
 	loginRouteToken(up, loginCNHost, `{"accessToken":"at-cn","refreshToken":"rt-cn","expiresIn":3600,"domain":"copilot.tencent.com"}`)
 	loginRouteAccount(up, loginCNHost, `{"uid":"u-cn","nickname":"新号"}`)
 	up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoOK(autoEnvelope("{}")))
-	up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(88, 100)))
+	up.on(http.MethodPost, autoBillingHost, resourcePathCN, "",
+		autoOK(upstreamtest.List(upstreamtest.Package(100, 88, fmt.Sprintf(`"CycleEndTime":%q`, endStr)))))
 
 	start := loginStartOK(t, p, `{}`)
 	state := fmt.Sprint(start["state"])
@@ -388,6 +392,10 @@ func TestLoginPollCNPersonalSuccess(t *testing.T) {
 	}
 	if p.cfg.Pool.AuthByUID("u-cn") == nil {
 		t.Fatal("登录完成应热加载进池")
+	}
+	if st := mustStatus(t, p, "u-cn"); !st.CheckinDone || st.CreditsExpiring != 88 ||
+		st.CreditsEarliestRemaining != 88 || st.CreditsEarliestExpiry.IsZero() {
+		t.Fatalf("登录完成后签到标记或到期积分明细未同步: %+v", st)
 	}
 	autoWantSequence(t, up.requests(),
 		"POST "+loginCNHost+loginStatePath,
@@ -434,13 +442,14 @@ func TestLoginPollCNEnterpriseSuccess(t *testing.T) {
 	}
 }
 
-// 国际版成功：落盘 global，走注册激活 + trial，不签到。
+// 国际版成功：落盘 global，走注册激活 + trial + 每日签到（走 global 端点，不碰 CN）。
 func TestLoginPollGlobalSuccess(t *testing.T) {
 	p, up, dir := newLoginPanel(t)
 	loginRouteToken(up, loginGlobalHost, `{"accessToken":"at-glb","refreshToken":"rt-glb","expiresIn":3600,"domain":"www.workbuddy.ai"}`)
 	loginRouteAccount(up, loginGlobalHost, `{"uid":"u-glb","nickname":"国际号"}`)
 	up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":200}`))
 	up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoOK(autoEnvelope("{}")))
+	up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "", autoOK(autoEnvelope(`{"credit":25}`)))
 	up.on(http.MethodPost, loginGlobalHost, resourcePathGlobal, "", autoOK(loginResourceBody(88, 100)))
 	seedLogin(p, "st-glb", "global")
 
@@ -451,7 +460,13 @@ func TestLoginPollGlobalSuccess(t *testing.T) {
 		t.Fatalf("国际版登录结果不对: %v", resp)
 	}
 	if got := len(up.requestsTo(http.MethodPost, autoBillingHost, checkinPathCN, "")); got != 0 {
-		t.Fatalf("国际版不应签到，实际 %d 次", got)
+		t.Fatalf("国际版不应打到 CN 签到端点，实际 %d 次", got)
+	}
+	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "")); got != 1 {
+		t.Fatalf("国际版应签到 1 次，实际 %d 次", got)
+	}
+	if st := mustStatus(t, p, "u-glb"); !st.CheckinDone {
+		t.Fatalf("国际版登录后签到成功应标 CheckinDone=true: %+v", st)
 	}
 	if got := len(up.requestsTo(http.MethodGet, loginGlobalHost, globalRegisterStatus, "")); got != 1 {
 		t.Fatalf("应查注册激活状态一次，实际 %d", got)
@@ -486,6 +501,31 @@ func TestLoginPollAuxFailures(t *testing.T) {
 		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, resourcePathCN, "")); got != 1 {
 			t.Fatalf("签到失败仍应查余额，实际 %d 次", got)
 		}
+		if st := mustStatus(t, p, "u-cn"); st.CheckinDone {
+			t.Fatalf("签到失败不应标 CheckinDone=true: %+v", st)
+		}
+	})
+
+	t.Run("CN 今日已签按幂等成功且不写 checkin_message", func(t *testing.T) {
+		p, up, _ := newLoginPanel(t)
+		loginRouteToken(up, loginCNHost, `{"accessToken":"at-cn2","refreshToken":"rt-cn2","expiresIn":3600,"domain":"copilot.tencent.com"}`)
+		loginRouteAccount(up, loginCNHost, `{"uid":"u-cn2","nickname":"已签新号"}`)
+		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"今天已签到"}`))
+		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(88, 100)))
+		seedLogin(p, "st-cn2", "cn")
+
+		rec := loginPollState(p, "st-cn2")
+		autoWantCode(t, rec, http.StatusOK)
+		resp := autoDecode(t, rec)
+		if resp["done"] != true {
+			t.Fatalf("登录应完成: %v", resp)
+		}
+		if msg, _ := resp["checkin_message"].(string); msg != "" {
+			t.Fatalf("今日已签幂等时 checkin_message 应为空: %v", resp)
+		}
+		if st := mustStatus(t, p, "u-cn2"); !st.CheckinDone || st.Credits != 88 {
+			t.Fatalf("今日已签幂等应标 CheckinDone=true 且更新余额: %+v", st)
+		}
 	})
 
 	t.Run("global 注册激活与 trial 失败用分号连接", func(t *testing.T) {
@@ -494,6 +534,7 @@ func TestLoginPollAuxFailures(t *testing.T) {
 		loginRouteAccount(up, loginGlobalHost, `{"uid":"u-glb","nickname":"国际号"}`)
 		up.on(http.MethodGet, loginGlobalHost, globalRegisterStatus, "", autoOK(`{"code":1,"msg":"register boom"}`))
 		up.on(http.MethodPost, loginGlobalHost, globalTrialPath, "web", autoFail(400, `{"code":400,"msg":"trial boom"}`))
+		up.on(http.MethodPost, loginGlobalHost, checkinPathCN, "", autoOK(autoEnvelope(`{"credit":25}`)))
 		up.on(http.MethodPost, loginGlobalHost, resourcePathGlobal, "", autoOK(loginResourceBody(88, 100)))
 		seedLogin(p, "st-glb", "global")
 
@@ -508,7 +549,10 @@ func TestLoginPollAuxFailures(t *testing.T) {
 			t.Fatalf("多段失败应用分号连接: %q", msg)
 		}
 		if got := len(up.requestsTo(http.MethodPost, autoBillingHost, checkinPathCN, "")); got != 0 {
-			t.Fatalf("国际版不应签到，实际 %d 次", got)
+			t.Fatalf("国际版不应打到 CN 签到端点，实际 %d 次", got)
+		}
+		if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "")); got != 1 {
+			t.Fatalf("国际版注册/trial 失败后仍应尝试签到 1 次，实际 %d 次", got)
 		}
 	})
 }

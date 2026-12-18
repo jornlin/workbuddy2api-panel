@@ -3,10 +3,10 @@
 // 复制或改写本文件须保留以上声明，并按 NOTICE 的署名条款注明出处：https://github.com/yreidev/workbuddy2api-panel
 
 // 单个账号的运维动作（签到 / 刷新余额 / 查看任务 / 测活 / 解冻 / 暂停与恢复选号 / 禁用 / 移除），账号表、手机卡片、详情抽屉共用。
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { accountName, creditsText } from '../../lib/accounts'
+import { accountName, checkinNotice, creditsText, type CheckinResp } from '../../lib/accounts'
 import { acct, post } from '../../lib/api'
 import { toastError } from '../../lib/hooks'
 import { qk } from '../../lib/queries'
@@ -15,23 +15,21 @@ import { useConfirm } from '../../components/useConfirm'
 
 export type AccountAction = 'checkin' | 'balance' | 'tasks' | 'liveness' | 'revive' | 'pause' | 'resume' | 'disable' | 'remove'
 
-interface CheckinResp { credits?: number; credits_total?: number; checkin_message?: string; balance_error?: string }
-
 /** openTasks、openLiveness 打开任务弹窗、测活弹窗（两个弹窗由账号页管） */
 export function useAccountActions(openTasks: (uid: string) => void, openLiveness: (uid: string) => void) {
   const qc = useQueryClient()
   const [busy, setBusy] = useState<string | null>(null)
   const [confirmEl, ask] = useConfirm()
 
-  const exec = async (uid: string, action: Exclude<AccountAction, 'tasks' | 'liveness'>, enterprise = false) => {
+  const exec = useCallback(async (uid: string, action: Exclude<AccountAction, 'tasks' | 'liveness'>, enterprise = false) => {
     setBusy(uid + ':' + action)
     try {
       if (action === 'checkin') {
         const r = await post<CheckinResp>(acct(uid, 'checkin'))
-        const credits = r.credits != null ? '，积分 ' + creditsText(r.credits, r.credits_total) : ''
-        toast.success('签到完成' + credits + (r.checkin_message ? '（' + r.checkin_message + '）' : ''))
+        const notice = checkinNotice(r)
+        toast[notice.level](notice.text)
       } else if (action === 'balance') {
-        const r = await post<CheckinResp>(acct(uid, 'balance'))
+        const r = await post<Pick<Account, 'credits' | 'credits_total'>>(acct(uid, 'balance'))
         toast.success((enterprise ? '额度已更新：' : '余额已更新：') + creditsText(r.credits, r.credits_total))
       } else if (action === 'revive') {
         await post(acct(uid, 'revive'))
@@ -54,10 +52,11 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
     } finally {
       setBusy(null)
       void qc.invalidateQueries({ queryKey: qk.overview })
+      if (action === 'revive') void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
     }
-  }
+  }, [qc])
 
-  const run = (a: Account, action: AccountAction) => {
+  const run = useCallback((a: Account, action: AccountAction) => {
     if (action === 'tasks') return openTasks(a.uid)
     if (action === 'liveness') return openLiveness(a.uid)
     if (action === 'remove') {
@@ -77,7 +76,7 @@ export function useAccountActions(openTasks: (uid: string) => void, openLiveness
       })
     }
     void exec(a.uid, action, !!a.enterprise)
-  }
+  }, [ask, exec, openTasks, openLiveness])
 
   return { busy, run, confirmEl }
 }

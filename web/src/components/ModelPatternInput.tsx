@@ -6,7 +6,8 @@
 import { useMemo, useState } from 'react'
 import { Button } from '@heroui/react'
 import { addModelPattern, modelPatternCandidates } from '../lib/keys'
-import { useModels } from '../lib/queries'
+import { blockedFromConfig, hiddenFromConfig, hiddenModelSet } from '../lib/models'
+import { useConfig, useGroups, useModels } from '../lib/queries'
 import { WORKBUDDY_TARGETS } from '../lib/targets'
 import { ModelComboBox } from './ModelComboBox'
 
@@ -17,8 +18,13 @@ export function ModelPatternInput({
   isDisabled,
   workbuddyOnly = false,
   providerOnly = false,
+  allowGroupScoped = false,
+  requireTargetPrefix = false,
   allowedTargets,
   extraIds,
+  accountGroups,
+  extraExcludedPatterns,
+  excludeDisabled = true,
   placeholder,
 }: {
   value: string[]
@@ -26,23 +32,46 @@ export function ModelPatternInput({
   isDisabled?: boolean
   workbuddyOnly?: boolean
   providerOnly?: boolean
+  allowGroupScoped?: boolean
+  requireTargetPrefix?: boolean
   allowedTargets?: readonly string[]
   extraIds?: readonly string[]
+  accountGroups?: readonly string[]
+  extraExcludedPatterns?: readonly string[]
+  excludeDisabled?: boolean
   placeholder?: string
 }) {
   const models = useModels()
-  const effectiveTargets = workbuddyOnly ? WORKBUDDY_TARGETS : allowedTargets
+  const config = useConfig()
+  const groups = useGroups()
+  const channelBlocked = useMemo(() => (config.data ? blockedFromConfig(config.data.config) : []), [config.data])
+  const hiddenSet = useMemo(() => hiddenModelSet(config.data ? hiddenFromConfig(config.data.config) : []), [config.data])
+  const effectiveTargets = workbuddyOnly && !allowedTargets?.length ? WORKBUDDY_TARGETS : allowedTargets
   const catalog = useMemo(
     () => modelPatternCandidates(
       [...(models.data?.models || []).map((m) => m.id), ...(extraIds || [])],
-      { workbuddyOnly, providerOnly, allowedTargets: effectiveTargets },
+      {
+        workbuddyOnly,
+        providerOnly,
+        allowGroupScoped,
+        requireTargetPrefix,
+        allowedTargets: effectiveTargets,
+        channelBlocked: excludeDisabled ? channelBlocked : undefined,
+        hiddenModels: excludeDisabled ? hiddenSet : undefined,
+        accountGroups: excludeDisabled ? accountGroups : undefined,
+        groups: excludeDisabled ? groups.data : undefined,
+        existingPatterns: excludeDisabled ? [...value, ...(extraExcludedPatterns || [])] : value,
+      },
     ),
-    [models.data, extraIds, workbuddyOnly, providerOnly, effectiveTargets],
+    [
+      models.data, extraIds, workbuddyOnly, providerOnly, allowGroupScoped, requireTargetPrefix, effectiveTargets,
+      excludeDisabled, channelBlocked, hiddenSet, accountGroups, groups.data, value, extraExcludedPatterns,
+    ],
   )
   const [text, setText] = useState('')
   const [hint, setHint] = useState('')
   const add = (raw: string) => {
-    const next = addModelPattern(value, raw, { providerOnly, allowedTargets: effectiveTargets })
+    const next = addModelPattern(value, raw, { providerOnly, allowGroupScoped, requireTargetPrefix, allowedTargets: effectiveTargets })
     if (typeof next === 'string') {
       setHint(next)
       return

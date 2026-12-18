@@ -59,7 +59,7 @@ export interface Account {
   realm?: string
   /** 企业版（auth 带 enterpriseId）：没有签到 / 成长任务；credits_total 是分配额度，-1 = 不限量 */
   enterprise?: boolean
-  /** 本地今日已签到（签到成功或上游「今天已签到」都算；国际版没有签到，恒为 false） */
+  /** 本地今日已签到（签到成功或上游「今天已签到」都算；企业版没有签到，恒为 false） */
   checkin_done?: boolean
   disabled: boolean
   disabled_reason?: string
@@ -82,7 +82,7 @@ export interface Account {
   blocked_models?: BlockedModel[]
   /** 号所在的账号分组（Group 的 id）；没分组时没有这个字段 */
   groups?: string[]
-  /** 优先级，0～99，越小越先用（默认 0）；选号只在最小的那一层里挑，那层都接不了才轮到下一层 */
+  /** 优先级，-99～99，越小越先用（默认 0）；负数可直接提权到所有默认号之前；选号只在最小的那一层里挑，那层都接不了才轮到下一层 */
   priority?: number
   /**
    * 代理池拦着这个号的原因（号的代理不通或到期、在等代理、开着「只许走号的代理」却没绑），拦着的号不接请求、
@@ -91,12 +91,20 @@ export interface Account {
   proxy_blocked?: string
 }
 
-/** Trae、Qoder 账号的面板视图，不包含凭证。 */
+export interface ProviderAutoBlockedModel {
+  model: string
+  reason?: string
+  at: string
+}
+
+/** Trae、Qoder、商汤小浣熊账号的面板视图，不包含凭证。 */
 export interface ProviderAccount {
   manual_disabled?: boolean
   paused?: boolean
   blocked_models?: string[]
+  auto_blocked_models?: ProviderAutoBlockedModel[]
   liveness_model?: string
+  checkin_device_id?: string
   account_id: string
   name: string
   targets: string[]
@@ -109,7 +117,29 @@ export interface ProviderAccount {
   error?: string
   models: { id: string; name: string; tools: boolean }[]
   last_liveness?: LivenessResult
+  last_checkin?: ProviderCheckinStatus
   quota?: ProviderQuotaStatus
+  mobile_reward?: RaccoonRewardStatus
+}
+
+export interface RaccoonRewardStatus {
+  status: 'granted' | 'already_granted' | 'failed'
+  points?: number
+  source?: string
+  expire_at?: string
+  checked_at: string
+  message?: string
+}
+
+export interface ProviderCheckinStatus {
+  checked_at: string
+  day?: string
+  status: 'claimed' | 'already' | 'unavailable' | 'failed'
+  credits?: number
+  extra_credits?: number
+  unit?: string
+  message?: string
+  quota_error?: string
 }
 
 export interface ProviderQuotaSnapshot {
@@ -166,6 +196,7 @@ export interface Group {
   id: string
   name: string
   note?: string
+  blocked_models?: string[]
   created_at: string
   /** 组里几个号 */
   accounts: number
@@ -804,11 +835,18 @@ export interface ApiKey {
   expired: boolean
 }
 
+export interface AdminKeyUsage {
+  today: UsageAgg
+  total: UsageAgg
+}
+
 export interface KeysResp {
   keys: ApiKey[] | null
   admin_key_set: boolean
   /** /v1/* 是否必须带密钥（设了管理员密钥或建过客户端密钥） */
   required: boolean
+  /** 管理员密钥（config.json 的 api_key）在时序账本中的今天与累计用量 */
+  admin_usage?: AdminKeyUsage
 }
 
 /** 新建、修改密钥时提交的字段（修改也要整份提交） */

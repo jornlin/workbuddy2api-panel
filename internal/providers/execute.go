@@ -55,6 +55,7 @@ type Result struct {
 	ChargeKnown                    bool
 	Unit                           string
 	Started                        bool
+	Dispatched                     bool // 上游已创建会话或入队受理（可能已产生扣费，禁止跨候选重放）。
 	LedgerPending                  bool // 上游完成，账本尚待补写。
 }
 
@@ -103,7 +104,7 @@ func (m *Manager) CatalogDetails(ctx context.Context, allow func(string, []strin
 		}
 		for _, md := range c.models {
 			id := targets.Public(c.target, md.ID)
-			if seen[id] || !force && slices.ContainsFunc(current.BlockedModels, func(pattern string) bool { return glob.Match(pattern, id) }) {
+			if seen[id] || !force && (accountBlocksModel(current, id, true) || m.modelBlocked != nil && m.modelBlocked(c.target, md.ID, current.Groups)) {
 				continue
 			}
 			seen[id] = true
@@ -128,6 +129,20 @@ func (m *Manager) catalogAccount(id, target string, allow func(string, []string)
 	}
 	m.mu.Unlock()
 	return Account{}, false
+}
+
+// Availability 表示指定平台目标与模型此刻在本地池中的只读就绪度（不发起网络请求、不阻塞）。
+type Availability int
+
+const (
+	AvailabilityNone Availability = iota // 无可用账号（未配置、全部停用/冷却/无权限/屏蔽/线路不可用/新鲜目录无此模型）
+	AvailabilityBusy                     // 存在健康可派发账号，但当前均在途占满
+	AvailabilityIdle                     // 存在至少一个空闲健康的可派发账号
+)
+
+// ValidateChat 校验对话请求体是否符合该平台当前开放的协议与内容能力（例如纯文本限制、TraeWork 禁用客户端工具）。
+func ValidateChat(target string, raw []byte) error {
+	return validateChat(target, raw)
 }
 
 func validateChat(target string, raw []byte) error {
@@ -170,6 +185,123 @@ func validateChat(target string, raw []byte) error {
 
 func modelNotAvailable() error {
 	return &Error{Status: 404, Code: "model_not_available_for_account", Message: "可选账号的目录不包含这个模型"}
+}
+
+func accountBlocksModel(a Account, publicID string, includeAuto bool) bool {
+	if slices.ContainsFunc(a.BlockedModels, func(pattern string) bool { return glob.Match(pattern, publicID) }) {
+		return true
+	}
+	if includeAuto {
+		return slices.ContainsFunc(a.AutoBlockedModels, func(b AutoBlockedModel) bool { return strings.EqualFold(b.Model, publicID) })
+	}
+	return false
+}
+
+func (m *Manager) proxyUsable(proxyID string) bool {
+	if m.proxies == nil {
+		return proxyID == ""
+	}
+	if proxyID == "" {
+		return !m.proxies.Settings().RequireBound
+	}
+	_, _, usable, _ := m.proxies.CheckProxy(proxyID)
+	return usable
+}
+
+// CatalogHasKnownModel 只读检查该目标下已缓存且未过期的启用账号目录是否包含指定模型（不关心账号临时冷却或在途状态，不发起远程请求）。
+// known=false 表示当前尚无任何新鲜有效的目录缓存可供判断。
+func (m *Manager) CatalogHasKnownModel(target, model string) (has, known bool) {
+	if m == nil || !targets.Valid(target) || targets.WorkBuddy(target) || strings.TrimSpace(model) == "" {
+		return false, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for _, a := range m.data.Accounts {
+		rt := m.running[a.ID]
+		if a.Disabled || rt.blocked || !slices.Contains(a.Targets, target) {
+			continue
+		}
+		catalog := rt.catalogs[target]
+		if !catalog.fresh(now) || catalog.unavailable != nil {
+			continue
+		}
+		known = true
+		if slices.ContainsFunc(catalog.models, func(md Model) bool { return md.ID == model }) {
+			return true, true
+		}
+	}
+	return false, known
+}
+
+// Availability 只读探测当前目标与原生模型在池中的就绪态，供多候选路由在选前快筛与分层。
+// 不发起远端目录刷新：目录尚未拉取或缓存已过期时按潜在可服务处理，由执行期按需拉取确认。
+func (m *Manager) Availability(target, model string, allow func(string, []string) bool) Availability {
+	if m == nil || !targets.Valid(target) || targets.WorkBuddy(target) || strings.TrimSpace(model) == "" {
+		return AvailabilityNone
+	}
+	type snap struct {
+		groups  []string
+		proxyID string
+	}
+	m.mu.Lock()
+	snapped := make(map[string]snap, len(m.data.Accounts))
+	for _, a := range m.data.Accounts {
+		rt := m.running[a.ID]
+		if !a.Disabled && !a.Paused && !rt.blocked && slices.Contains(a.Targets, target) {
+			snapped[a.ID] = snap{groups: slices.Clone(a.Groups), proxyID: a.ProxyID}
+		}
+	}
+	m.mu.Unlock()
+	if len(snapped) == 0 {
+		return AvailabilityNone
+	}
+	allowed := make(map[string]bool, len(snapped))
+	for id, s := range snapped {
+		if !m.proxyUsable(s.proxyID) {
+			continue
+		}
+		if allow != nil && !allow(target, s.groups) {
+			continue
+		}
+		if m.modelBlocked != nil && m.modelBlocked(target, model, s.groups) {
+			continue
+		}
+		allowed[id] = true
+	}
+	if len(allowed) == 0 {
+		return AvailabilityNone
+	}
+	publicID := targets.Public(target, model)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	hasBusy := false
+	for _, a := range m.data.Accounts {
+		if !allowed[a.ID] {
+			continue
+		}
+		rt := m.running[a.ID]
+		if a.Disabled || a.Paused || rt.blocked || !slices.Contains(a.Targets, target) {
+			continue
+		}
+		if accountBlocksModel(a, publicID, true) || now.Before(rt.coolUntil) {
+			continue
+		}
+		catalog := rt.catalogs[target]
+		if catalog.fresh(now) && catalog.unavailable == nil && !slices.ContainsFunc(catalog.models, func(md Model) bool { return md.ID == model }) {
+			continue
+		}
+		if rt.inFlight > 0 {
+			hasBusy = true
+			continue
+		}
+		return AvailabilityIdle
+	}
+	if hasBusy {
+		return AvailabilityBusy
+	}
+	return AvailabilityNone
 }
 
 func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string]any) error) (Result, error) {
@@ -226,7 +358,9 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 	}
 	defer release()
 	var lastErr error
-	for result.Attempts < req.MaxRotate {
+	forbiddenSkips := 0
+	maxAttempts := req.MaxRotate
+	for result.Attempts < maxAttempts {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
@@ -234,10 +368,11 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 			log.Printf("[providers] 重试平台账本 request=%s: %v", req.RequestID, err)
 			return result, &Error{Status: 503, Code: "ledger_unavailable", Message: "平台账本暂时无法写入"}
 		}
-		// 先在锁外评估 req.Allow（避免持 Manager.mu 回调 apikeys.Store 锁），再持锁选号并校验分组未变。
+		// 先在锁外评估 req.Allow 与外部屏蔽规则（避免持 Manager.mu 回调 apikeys.Store / pool.Pool 锁），再持锁选号并校验分组未变。
 		var allowed map[string]bool
+		var extBlocked map[string]bool
 		var snapped map[string][]string
-		if req.Allow != nil {
+		if req.Allow != nil || m.modelBlocked != nil {
 			m.mu.Lock()
 			snapped = make(map[string][]string, len(m.data.Accounts))
 			for _, a := range m.data.Accounts {
@@ -246,9 +381,19 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 				}
 			}
 			m.mu.Unlock()
-			allowed = make(map[string]bool, len(snapped))
+			if req.Allow != nil {
+				allowed = make(map[string]bool, len(snapped))
+			}
+			if m.modelBlocked != nil {
+				extBlocked = make(map[string]bool, len(snapped))
+			}
 			for id, groups := range snapped {
-				allowed[id] = req.Allow(req.Target, groups)
+				if req.Allow != nil {
+					allowed[id] = req.Allow(req.Target, groups)
+				}
+				if m.modelBlocked != nil {
+					extBlocked[id] = m.modelBlocked(req.Target, req.Model, groups)
+				}
 			}
 		}
 		m.mu.Lock()
@@ -263,25 +408,30 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 		}
 		waiting := false
 		modelMissing := false
+		modelBlockedOnly := false
 		groupsChanged := false
+		publicID := targets.Public(req.Target, req.Model)
 		for _, a := range m.data.Accounts {
 			rt := m.running[a.ID]
 			if probing && a.ID != req.TestAccountID {
 				continue
 			}
-			blockedModel := slices.ContainsFunc(a.BlockedModels, func(pattern string) bool { return glob.Match(pattern, targets.Public(req.Target, req.Model)) })
-			if (a.Disabled || a.Paused) && !probing || blockedModel || rt.blocked || tried[a.ID] || !slices.Contains(a.Targets, req.Target) {
+			if (a.Disabled || a.Paused) && !probing || rt.blocked || tried[a.ID] || !slices.Contains(a.Targets, req.Target) {
 				continue
 			}
-			if req.Allow != nil {
+			if req.Allow != nil || m.modelBlocked != nil {
 				snapGroups, existed := snapped[a.ID]
 				if !existed || !slices.Equal(a.Groups, snapGroups) {
 					groupsChanged = true
 					continue
 				}
-				if !allowed[a.ID] {
+				if req.Allow != nil && !allowed[a.ID] {
 					continue
 				}
+			}
+			if accountBlocksModel(a, publicID, !probing) || extBlocked[a.ID] {
+				modelBlockedOnly = true
+				continue
 			}
 			if !probing && now.Before(rt.coolUntil) {
 				continue
@@ -340,6 +490,9 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 			}
 			if lastErr != nil {
 				return result, lastErr
+			}
+			if modelBlockedOnly {
+				return result, &Error{Status: 400, Code: "model_unavailable", Message: "可用账号均已屏蔽或无权使用该模型"}
 			}
 			return result, &Error{Status: 503, Code: "no_available_account"}
 		}
@@ -486,17 +639,28 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 		}
 		routeFailure := upstream.IsRouteError(err)
 		var upstreamErr *Error
+		var dispatched *dispatchedError
+		isDispatched := errors.As(err, &dispatched)
+		if isDispatched {
+			result.Dispatched = true
+		}
+		modelForbidden := errors.As(err, &upstreamErr) && upstreamErr.ModelForbidden && !result.Started && !isDispatched
 		retry := errors.As(err, &upstreamErr) && upstreamErr.Retry
 		m.mu.Lock()
 		if err != nil {
 			rt.lastError = err.Error()
-			if retry && !routeFailure {
+			if modelForbidden {
+				m.recordAutoBlockedModelLocked(a.ID, publicID, upstreamErr.InternalReason)
+			} else if retry && !routeFailure {
 				rt.coolUntil = time.Now().Add(30 * time.Second)
 			}
 		} else {
 			rt.lastError = ""
 			if probing || !rt.coolUntil.After(now) {
 				rt.coolUntil = time.Time{}
+			}
+			if probing {
+				m.clearAutoBlockedModelLocked(a.ID, publicID)
 			}
 		}
 		m.mu.Unlock()
@@ -547,9 +711,16 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 			lastErr = publicErr
 			continue
 		}
-		var dispatched *dispatchedError
-		if result.Started || ctx.Err() != nil || errors.As(err, &dispatched) {
+		if result.Started || ctx.Err() != nil || isDispatched {
 			return result, err
+		}
+		if modelForbidden && !probing {
+			if forbiddenSkips < 8 {
+				forbiddenSkips++
+				maxAttempts++
+			}
+			lastErr = err
+			continue
 		}
 		// 目录为空只影响当前账号。继续选号，但沿用原目录错误，且不触发推理冷却。
 		if !retry && !errors.Is(err, errQoderCatalogUnavailable) {
@@ -558,4 +729,48 @@ func (m *Manager) Execute(ctx context.Context, req Request, emit func(map[string
 		lastErr = err
 	}
 	return result, lastErr
+}
+
+func (m *Manager) recordAutoBlockedModelLocked(accountID, publicID, reason string) {
+	idx := slices.IndexFunc(m.data.Accounts, func(acc Account) bool { return acc.ID == accountID })
+	if idx < 0 {
+		return
+	}
+	if slices.ContainsFunc(m.data.Accounts[idx].AutoBlockedModels, func(b AutoBlockedModel) bool { return strings.EqualFold(b.Model, publicID) }) {
+		return
+	}
+	prev := m.data.Accounts[idx].AutoBlockedModels
+	m.data.Accounts[idx].AutoBlockedModels = append(slices.Clone(prev), AutoBlockedModel{
+		Model:  publicID,
+		Reason: reason,
+		At:     time.Now(),
+	})
+	if err := m.saveLocked(); err != nil {
+		m.data.Accounts[idx].AutoBlockedModels = prev
+		log.Printf("[providers] 保存自动屏蔽模型失败 account=%s model=%s: %v", accountID, publicID, err)
+		return
+	}
+	log.Printf("[providers] 自动屏蔽无权限模型 account=%s model=%s reason=%s", accountID, publicID, reason)
+}
+
+func (m *Manager) clearAutoBlockedModelLocked(accountID, publicID string) {
+	idx := slices.IndexFunc(m.data.Accounts, func(acc Account) bool { return acc.ID == accountID })
+	if idx < 0 || len(m.data.Accounts[idx].AutoBlockedModels) == 0 {
+		return
+	}
+	prev := m.data.Accounts[idx].AutoBlockedModels
+	next := slices.DeleteFunc(slices.Clone(prev), func(b AutoBlockedModel) bool { return strings.EqualFold(b.Model, publicID) })
+	if len(next) == len(prev) {
+		return
+	}
+	if len(next) == 0 {
+		next = nil
+	}
+	m.data.Accounts[idx].AutoBlockedModels = next
+	if err := m.saveLocked(); err != nil {
+		m.data.Accounts[idx].AutoBlockedModels = prev
+		log.Printf("[providers] 保存解除自动屏蔽模型失败 account=%s model=%s: %v", accountID, publicID, err)
+		return
+	}
+	log.Printf("[providers] 测活通过，解除自动屏蔽模型 account=%s model=%s", accountID, publicID)
 }

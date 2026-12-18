@@ -47,7 +47,7 @@ import (
 // appVersion 网关版本，按语义化版本独立编号（不带 v）：有使用者看得到的改动就在推送前升版本号，
 // 并在 docs/CHANGELOG.md 顶部写好这一版的条目（测试会核对两者一致）；推送到 main 后 CI 自动打
 // vX.Y.Z 标签、建 Release、给镜像打版本标签。规则见 docs/releasing.md。
-const appVersion = "1.15.3"
+const appVersion = "1.16.0"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -168,7 +168,6 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	p.SetMaxInFlight(cfg.Pool.MaxInFlight)
 	p.SetMaxInFlightGlobal(cfg.Pool.MaxInFlightGlobal) // global 域 WAF 风控分档（P1-1）
 	p.SetInFlightWait(cfg.InFlightWaitDur)             // 号都在途占满时排队等空位（默认 30s；0 不等）
-	p.SetStickyBusyWait(cfg.StickyBusyWaitDur)        // 粘性绑定号在途满时等待上限（默认 10s；0 不等直接换号）
 	p.SetMaxRPM(cfg.Pool.MaxRPM)                       // 每号每分钟请求数上限（0 不限），超了同在途满
 	p.SetMaxRPMGlobal(cfg.Pool.MaxRPMGlobal)
 	p.SetMaxTPM(cfg.Pool.MaxTPM) // 每号每分钟 Token 数上限（0 不限），超了同在途满
@@ -222,8 +221,6 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	up.UserAgent = cfg.Upstream.UserAgent
 	up.ClientVersion = cfg.Upstream.ClientVersion
 	up.CliVersion = cfg.Upstream.CliVersion
-	up.ImageBaseCN = cfg.Upstream.ImageBaseCN
-	up.ImageBaseGlobal = cfg.Upstream.ImageBaseGlobal
 	up.ClientName = cfg.Upstream.ClientName
 	up.DeviceToken = cfg.Upstream.DeviceToken
 	// 出站 TLS 指纹伪装（默认开）：关掉回落标准库 TLS。改这项要重启。
@@ -272,6 +269,14 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		GrowthDisabled:     !cfg.Schedule.GrowthEnabled,
 		// 保号类四任务是否覆盖禁用账号（缺省 false = 禁用即跳过，保持既有行为）。
 		IncludeDisabledInTasks: cfg.Schedule.IncludeDisabledInTasks,
+		KeepaliveRenewBefore:   cfg.KeepaliveRenewBeforeDur,
+		TaskPacing: scheduler.TaskPacing{
+			Configured:    true,
+			SlotJitter:    cfg.TaskSlotJitterDur,
+			KindStagger:   cfg.TaskKindStaggerDur,
+			AccountDelay:  cfg.TaskAccountDelayDur,
+			AccountJitter: cfg.TaskAccountJitterDur,
+		},
 	})
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
@@ -293,9 +298,13 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	}
 	if !cfg.Schedule.KeepaliveEnabled {
 		log.Printf("token 保活已禁用（schedule.keepalive_enabled=false）")
+	} else if cfg.KeepaliveRenewBeforeDur > 0 {
+		log.Printf("token 保活已启用：%v 点（距过期不足 %s 时按需续期）", cfg.Schedule.KeepaliveHours, cfg.KeepaliveRenewBeforeDur)
 	} else {
-		log.Printf("token 保活已启用：%v 点", cfg.Schedule.KeepaliveHours)
+		log.Printf("token 保活已启用：%v 点（每次全量刷新）", cfg.Schedule.KeepaliveHours)
 	}
+	log.Printf("后台任务节流：启动随机延迟 0–%s，同槽错峰 %s，账号间隔 %s + 0–%s 随机",
+		cfg.TaskSlotJitterDur, cfg.TaskKindStaggerDur, cfg.TaskAccountDelayDur, cfg.TaskAccountJitterDur)
 	switch {
 	case !cfg.Schedule.BlackcatEnabled:
 		log.Printf("夜猫子已禁用（schedule.blackcat_enabled=false）")
@@ -334,6 +343,10 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		UpdateChannel:        cfg.Panel.UpdateChannel,
 		ModelRoutes:          cfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
+		ChannelBlocked:       livecfg.NormalizeChannelBlocked(cfg.Models.Blocked),
+	})
+	p.SetChannelBlocked(func(target, model string) bool {
+		return live.Load().IsChannelBlocked(target, model)
 	})
 	// 用量记录器：与 state 文件同目录，随 state_file 配置一起搬移。
 	// datapath 由 state 文件路径推出，避免再加一个配置项。
@@ -371,6 +384,13 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	}()
 	providerManager.SetProxies(proxyReg)
 	providerManager.SetUsage(rec)
+	providerManager.SetModelBlocked(func(target, model string, groups []string) bool {
+		if live.Load().IsChannelBlocked(target, model) {
+			return true
+		}
+		_, _, blocked := p.GroupBlocksModel(groups, target, model)
+		return blocked
+	})
 	if err := providerManager.EnableQoderUMID(up.EnvProxyURL()); err != nil {
 		return false, err
 	}
@@ -498,7 +518,10 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	// 测活走 handler 的对话链路（面板单测、全部测活、定时测活都经 scheduler 调它）。
 	sch.SetLiveness(h.TestAccount)
 	pn.SetProviderLiveness(h.TestProviderAccount)
-	sch.SetProviderLiveness(h.RunProviderLivenessNow)
+	sch.SetProviderLiveness(h.RunProviderLiveness)
+	providerManager.SetCheckinPacer(sch.SleepAccountGap)
+	sch.SetProviderCheckin(providerManager.RunCheckin)
+	sch.SetProviderKeepalive(providerManager.RunRaccoonKeepalive)
 
 	// 先占端口再起后台任务和停机协程：端口被占时直接返回，不先跑调度、不打停机日志。
 	if ln == nil {
@@ -859,6 +882,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		UpdateChannel:        runtimeCfg.Panel.UpdateChannel,
 		ModelRoutes:          runtimeCfg.ModelRoutes,
 		HiddenModels:         livecfg.NormalizeHiddenModels(runtimeCfg.Models.Hidden),
+		ChannelBlocked:       livecfg.NormalizeChannelBlocked(runtimeCfg.Models.Blocked),
 	})
 	up.SanitizeFingerprints.Store(runtimeCfg.Features.SanitizeBlacklistFingerprints)
 	up.ModelOptimization.Store(runtimeCfg.Upstream.ModelOptimization)
@@ -867,7 +891,6 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetMaxInFlight(runtimeCfg.Pool.MaxInFlight)
 	p.SetMaxInFlightGlobal(runtimeCfg.Pool.MaxInFlightGlobal)
 	p.SetInFlightWait(runtimeCfg.InFlightWaitDur)
-	p.SetStickyBusyWait(runtimeCfg.StickyBusyWaitDur)
 	p.SetMaxRPM(runtimeCfg.Pool.MaxRPM)
 	p.SetMaxRPMGlobal(runtimeCfg.Pool.MaxRPMGlobal)
 	p.SetMaxTPM(runtimeCfg.Pool.MaxTPM)
@@ -890,6 +913,14 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	sch.SetBalanceInterval(runtimeCfg.BalanceRefreshInterval)
 	sch.SetLivenessInterval(runtimeCfg.LivenessInterval)
 	sch.SetIncludeDisabledInTasks(runtimeCfg.Schedule.IncludeDisabledInTasks)
+	sch.SetKeepaliveRenewBefore(runtimeCfg.KeepaliveRenewBeforeDur)
+	sch.SetTaskPacing(scheduler.TaskPacing{
+		Configured:    true,
+		SlotJitter:    runtimeCfg.TaskSlotJitterDur,
+		KindStagger:   runtimeCfg.TaskKindStaggerDur,
+		AccountDelay:  runtimeCfg.TaskAccountDelayDur,
+		AccountJitter: runtimeCfg.TaskAccountJitterDur,
+	})
 	logs.apply(runtimeCfg)
 
 	return restartRequiredFields(newCfg), nil

@@ -286,6 +286,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/proxies/import", p.withAuth(p.proxiesImport))
 	p.mux.HandleFunc("GET /panel/api/proxies/export", p.withAuth(p.proxiesExport))
 	p.mux.HandleFunc("POST /panel/api/proxies/test_all", p.withAuth(p.proxiesTestAll))
+	p.mux.HandleFunc("POST /panel/api/proxies/scheme", p.withAuth(p.proxiesSwitchScheme))
 	p.mux.HandleFunc("POST /panel/api/proxies/delete", p.withAuth(p.proxiesDelete))
 	p.mux.HandleFunc("POST /panel/api/proxies/delete_unavailable", p.withAuth(p.proxiesDeleteUnavailable))
 	p.mux.HandleFunc("POST /panel/api/proxies/settings", p.withAuth(p.proxiesSettings))
@@ -665,12 +666,10 @@ func (p *Panel) accountCheckin(w http.ResponseWriter, r *http.Request) {
 	checkinDone := false
 	// 企业版无签到体系（上游 400 code 10001「企业账号不支持该操作」）：不发起该调用，
 	// 端点退化为「刷新额度」——企业额度走 get-enterprise-user-usage 口径（见 upstream）。
-	// 国际版没有签到活动（10-19 生产：上游 400 code 10001「签到活动未开启或已过期」），同样只刷新余额。
-	// 前端对企业号、国际版号不渲染「签到」按钮；此处是 API 侧防御（外部脚本/旧缓存前端仍可能调用）。
+	// 国际版个人号自桌面端 5.12.5 起开放每日签到（DisableCheckin=false），与国内版共用签到端点。
+	// 前端对企业号不渲染「签到」按钮；此处是 API 侧防御（外部脚本/旧缓存前端仍可能调用）。
 	if a.IsEnterprise() {
 		checkinMsg = "企业账号无签到体系（已跳过签到，仅刷新额度）"
-	} else if a.IsGlobal() {
-		checkinMsg = "国际版没有签到活动（已跳过签到，仅刷新余额）"
 	} else if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
 		checkinMsg = err.Error() // "今天已签到"等业务错误照常查余额
 		// 幂等拒绝同样是「今日已签」，标记后按钮显示「已签」。
@@ -948,12 +947,20 @@ func (p *Panel) usageSave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// packages 返回全部账号的积分包构成，供「积分构成」视图对比。
+// packages 返回未禁用账号的积分包构成，供「积分构成」与「到期提醒」统计对比；
+// 已禁用账号不计入可用积分，也不向上游发起查包请求。
 //
 // 逐个账号向上游查（并发有上限，避免瞬时打满上游限流），失败只在对应账号上
 // 标 error，不影响其它账号——一个号 token 失效不该让整页空白。
 func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
-	accts := p.cfg.Pool.List()
+	all := p.cfg.Pool.List()
+	accts := make([]pool.Status, 0, len(all))
+	for _, s := range all {
+		if s.Disabled {
+			continue
+		}
+		accts = append(accts, s)
+	}
 	type row struct {
 		UID      string                   `json:"uid"`
 		Nickname string                   `json:"nickname"`

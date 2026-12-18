@@ -316,10 +316,11 @@ export function sortExpiryRows(list: PackageAccount[], now: number) {
 
 /**
  * 总览里每个账号只带最早一批到期（credits_earliest_*，后台刷余额时记下），换成逐包明细的形状，
- * 没点「检查」之前到期提醒先拿它顶上，不查上游（同上游 0ab6690）。只有一批，所以没有随后批次和 7 天合计。
+ * 没点「检查」之前到期提醒先拿它顶上，不查上游（同上游 0ab6690）。只有一批，所以没有随后批次和 7 天合计；
+ * 已禁用账号不计入到期提醒。
  */
 export function snapshotPackageAccounts(list: Account[] | null | undefined): PackageAccount[] {
-  return (list || []).map((a) => {
+  return (list || []).filter((a) => !a.disabled).map((a) => {
     const at = Date.parse(a.credits_earliest_expiry || '')
     const remain = Number(a.credits_earliest_remaining || 0)
     return {
@@ -333,5 +334,78 @@ export function snapshotPackageAccounts(list: Account[] | null | undefined): Pac
   })
 }
 
+/**
+ * 结合实时总览剔除已禁用或已不在当前账号列表里的积分包缓存项：
+ * 积分包接口按长缓存复用，禁用/移除账号后无需重新打上游即可立刻从统计与到期提醒中排除。
+ */
+export function activePackageAccounts(
+  packages: PackageAccount[] | null | undefined,
+  accounts: Account[] | null | undefined,
+): PackageAccount[] {
+  const list = packages || []
+  if (accounts == null) return list
+  const active = new Set(accounts.filter((a) => !a.disabled).map((a) => a.uid))
+  return list.filter((p) => active.has(p.uid))
+}
+
+/**
+ * 合并上游积分包缓存与本地总览快照（供账号池页「积分到期提醒」用）：
+ * 已有缓存的未禁用账号保留完整上游批次；解冻、重登或新导入后尚未进缓存的未禁用账号用本地最早到期快照补齐，
+ * 避免全禁用空缓存或旧缓存导致新可用账号漏报甚至整张提醒卡片消失。
+ */
+export function mergeExpiryAccounts(
+  cached: PackageAccount[] | null | undefined,
+  accounts: Account[] | null | undefined,
+): PackageAccount[] {
+  const snapshot = snapshotPackageAccounts(accounts)
+  if (cached == null) return snapshot
+  const kept = activePackageAccounts(cached, accounts)
+  const seen = new Set(kept.map((a) => a.uid))
+  const missing = snapshot.filter((a) => !seen.has(a.uid))
+  return missing.length ? [...kept, ...missing] : kept
+}
+
+/**
+ * 找出实时总览中未禁用、但尚未出现在积分包缓存里的账号 UID（升序），
+ * 用于在后台测活、外部接口或热加载恢复账号后触发一次「积分构成」补刷。
+ */
+export function missingActivePackageUids(
+  cached: PackageAccount[] | null | undefined,
+  accounts: Account[] | null | undefined,
+): string[] {
+  if (cached == null || accounts == null) return []
+  const seen = new Set(cached.map((p) => p.uid))
+  return accounts.filter((a) => !a.disabled && !seen.has(a.uid)).map((a) => a.uid).sort()
+}
+
 /** 危险度：3 天内（不抓紧就真没了）、7 天内、更远 */
 export const expiryTone = (days: number) => (days <= 3 ? 'danger' : days <= 7 ? 'warning' : 'success')
+
+export interface PackageRealmSummary {
+  realm: 'cn' | 'global'
+  accounts: number
+  okAccounts: number
+  remain: number
+  size: number
+}
+
+/** 按国内版 / 国际版分开统计积分构成页的账号数、剩余积分与总额（已跳过查询失败的账号额度） */
+export function summarizePackagesByRealm(list: readonly PackageAccount[]): {
+  cn: PackageRealmSummary
+  global: PackageRealmSummary
+  hasBoth: boolean
+} {
+  const cn: PackageRealmSummary = { realm: 'cn', accounts: 0, okAccounts: 0, remain: 0, size: 0 }
+  const global: PackageRealmSummary = { realm: 'global', accounts: 0, okAccounts: 0, remain: 0, size: 0 }
+  for (const a of list) {
+    const bucket = a.realm === 'global' ? global : cn
+    bucket.accounts++
+    if (a.error) continue
+    bucket.okAccounts++
+    const remain = Number(a.remain)
+    const size = Number(a.size)
+    if (Number.isFinite(remain) && remain > 0) bucket.remain += remain
+    if (Number.isFinite(size) && size > 0) bucket.size += size
+  }
+  return { cn, global, hasBoth: cn.accounts > 0 && global.accounts > 0 }
+}

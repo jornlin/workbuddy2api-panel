@@ -8,7 +8,7 @@
 import { useState } from 'react'
 import { Button, Description, Dropdown, Label, ListBox, Modal, NumberField, Select, Tag, TagGroup, toast } from '@heroui/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { BATCH_ACTIONS, MAX_PRIORITY, batchParam, batchSummary, type BatchAction, type BatchResp } from '../../lib/accounts'
+import { BATCH_ACTIONS, MAX_PRIORITY, MIN_PRIORITY, batchParam, batchSummary, type BatchAction, type BatchResp } from '../../lib/accounts'
 import { post } from '../../lib/api'
 import { toastError, useLast, useStartedToast } from '../../lib/hooks'
 import { qk, useGroups, useProxies } from '../../lib/queries'
@@ -31,9 +31,13 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
   const [busy, setBusy] = useState(false)
   const [paramAction, setParamAction] = useState<BatchAction | null>(null)
   const [confirmEl, ask] = useConfirm()
-  const actions = groups.length ? BATCH_ACTIONS : BATCH_ACTIONS.filter((a) => batchParam(a.id) !== 'group')
+  const baseActions: { id: BatchAction; label: string }[] = provider ? [{ id: 'checkin', label: '签到' }, ...BATCH_ACTIONS] : BATCH_ACTIONS
+  const actions = groups.length ? baseActions : baseActions.filter((a) => batchParam(a.id) !== 'group')
 
-  const actionLabel = (id: BatchAction) => (provider && id === 'disable' ? '停止派发' : BATCH_ACTIONS.find((a) => a.id === id)!.label)
+  const actionLabel = (id: BatchAction) => {
+    if (id === 'checkin') return '签到'
+    return provider && id === 'disable' ? '停止派发' : BATCH_ACTIONS.find((a) => a.id === id)!.label
+  }
 
   const exec = async (action: BatchAction, params?: BatchParams) => {
     let label = actionLabel(action)
@@ -55,8 +59,12 @@ export function BatchMenu({ selected, nameOf, onRemoved, provider = false }: { s
     } finally {
       setBusy(false)
       void qc.invalidateQueries({ queryKey: qk.overview })
+      if (!provider && action === 'revive') void qc.invalidateQueries({ queryKey: qk.packages, refetchType: 'none' })
       if (provider) {
         void qc.invalidateQueries({ queryKey: qk.providers })
+        if (action === 'checkin') {
+          for (const id of selected) void qc.invalidateQueries({ queryKey: qk.providerQuota(id) })
+        }
         if (action === 'remove') {
           for (const id of selected) qc.removeQueries({ queryKey: qk.providerQuota(id) })
         }
@@ -186,7 +194,7 @@ function ModelsForm({ adding, onClose, onSubmit, provider }: { adding: boolean; 
             </TagGroup.List>
           </TagGroup>
         )}
-        <ModelPatternInput value={models} onChange={setModels} workbuddyOnly={!provider} providerOnly={provider} />
+        <ModelPatternInput value={models} onChange={setModels} workbuddyOnly={!provider} providerOnly={provider} excludeDisabled={adding} />
       </Modal.Body>
       <Modal.Footer>
         <Button variant="tertiary" onPress={onClose}>取消</Button>
@@ -237,24 +245,45 @@ function PriorityForm({ onClose, onSubmit }: { onClose: () => void; onSubmit: (p
   )
 }
 
-/** 优先级输入（0～99 的整数，清空当 0）：批量设和账号详情共用 */
+const PRIORITY_PRESETS = [
+  { value: MIN_PRIORITY, label: `置顶 ${MIN_PRIORITY}` },
+  { value: -1, label: '高优先 -1' },
+  { value: 0, label: '默认 0' },
+  { value: 10, label: '备用 +10' },
+]
+
+/** 优先级输入（-99～99 的整数，清空当 0）：批量设和账号详情共用，提供快捷提权/降权预设 */
 export function PriorityField({ value, onChange, className }: { value: number; onChange: (n: number) => void; className?: string }) {
   return (
-    <NumberField
-      value={value}
-      onChange={(v) => onChange(Number.isNaN(v) ? 0 : Math.min(MAX_PRIORITY, Math.max(0, Math.round(v))))}
-      minValue={0}
-      maxValue={MAX_PRIORITY}
-      formatOptions={{ maximumFractionDigits: 0 }}
-      className={className}
-    >
-      <Label>优先级</Label>
-      <NumberField.Group>
-        <NumberField.DecrementButton />
-        <NumberField.Input />
-        <NumberField.IncrementButton />
-      </NumberField.Group>
-      <Description>0～{MAX_PRIORITY}，越小越先用，默认 0。选号只在最小的那一层里挑，那层的号都接不了（冷却、满载、积分保底等）才轮到下一层。</Description>
-    </NumberField>
+    <div className={`flex flex-col gap-2 ${className ?? ''}`}>
+      <NumberField
+        value={value}
+        onChange={(v) => onChange(Number.isNaN(v) ? 0 : Math.min(MAX_PRIORITY, Math.max(MIN_PRIORITY, Math.round(v))))}
+        minValue={MIN_PRIORITY}
+        maxValue={MAX_PRIORITY}
+        formatOptions={{ maximumFractionDigits: 0 }}
+      >
+        <Label>优先级</Label>
+        <NumberField.Group>
+          <NumberField.DecrementButton />
+          <NumberField.Input />
+          <NumberField.IncrementButton />
+        </NumberField.Group>
+        <Description>{MIN_PRIORITY}～{MAX_PRIORITY}，越小越先用，默认 0。想单独提升某个号，直接设为负数（如 -1）即可，无需改动其余默认号；选号只在最小那一层里挑，该层都接不了才轮到下一层。</Description>
+      </NumberField>
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="快捷优先级">
+        {PRIORITY_PRESETS.map((p) => (
+          <Button
+            key={p.value}
+            size="sm"
+            variant={value === p.value ? 'secondary' : 'ghost'}
+            className="h-7 px-2 text-xs tabular-nums"
+            onPress={() => onChange(p.value)}
+          >
+            {p.label}
+          </Button>
+        ))}
+      </div>
+    </div>
   )
 }

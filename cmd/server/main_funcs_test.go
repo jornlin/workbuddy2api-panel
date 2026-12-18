@@ -423,9 +423,13 @@ func TestSaveConfig(t *testing.T) {
   "features": {"sanitize_blacklist_fingerprints": true},
   "logging": {"request_client_info": true},
   "pool": {"cross_realm": true, "credit_floor": 9, "expiring_soon": "30m"},
+  "schedule": {"keepalive_renew_before": "72h", "task_slot_jitter": "8m", "task_kind_stagger": "15s", "task_account_delay": "4s", "task_account_jitter": "6s"},
   "panel": {"update_check": true, "update_channel": "prerelease"},
   "upstream": {"timeout_seconds": 45, "model_optimization": true},
-  "model_routes": [{"match": " claude-*haiku* ", "target": "cn:glm-5.2 "}],
+  "model_routes": [
+    {"match": " claude-*haiku* ", "target": "cn:glm-5.2 "},
+    {"match": " trae:* ", "targets": [" traecode:cn:* ", " cn:* "]}
+  ],
   "models": {"hidden": ["glm-4.7", "global:gpt-5"]}
 }`
 		got, err := saveConfig([]byte(incoming), path, live, p, up, sch, logStores{})
@@ -461,7 +465,10 @@ func TestSaveConfig(t *testing.T) {
 			!snap.UpdateCheck || snap.UpdateChannel != livecfg.UpdateChannelPrerelease {
 			t.Fatalf("live 快照热生效不对: %+v", snap)
 		}
-		if want := []livecfg.ModelRoute{{Match: "claude-*haiku*", Target: "cn:glm-5.2"}}; !reflect.DeepEqual(snap.ModelRoutes, want) {
+		if want := []livecfg.ModelRoute{
+			{Match: "claude-*haiku*", Target: "cn:glm-5.2"},
+			{Match: "trae:*", Targets: []string{"traecode:cn:*", "cn:*"}},
+		}; !reflect.DeepEqual(snap.ModelRoutes, want) {
 			t.Fatalf("模型路由未热更新（应去掉两端空白）: %+v", snap.ModelRoutes)
 		}
 		if want := livecfg.NormalizeHiddenModels([]string{"glm-4.7", "global:gpt-5"}); !reflect.DeepEqual(snap.HiddenModels, want) {
@@ -478,6 +485,19 @@ func TestSaveConfig(t *testing.T) {
 		}
 		if sch.ExpiringSoonWindow() != 30*time.Minute {
 			t.Fatalf("调度器快过期窗口未热更新: %v", sch.ExpiringSoonWindow())
+		}
+		if sch.KeepaliveRenewBefore() != 72*time.Hour {
+			t.Fatalf("保活提前续期窗口未热更新: %v", sch.KeepaliveRenewBefore())
+		}
+		wantPacing := scheduler.TaskPacing{
+			Configured:    true,
+			SlotJitter:    8 * time.Minute,
+			KindStagger:   15 * time.Second,
+			AccountDelay:  4 * time.Second,
+			AccountJitter: 6 * time.Second,
+		}
+		if gotPacing := sch.TaskPacing(); gotPacing != wantPacing {
+			t.Fatalf("后台任务节流未热更新: got=%+v want=%+v", gotPacing, wantPacing)
 		}
 
 		finalCfg, err := ParseConfig(raw)

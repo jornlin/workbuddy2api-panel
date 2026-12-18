@@ -6,8 +6,8 @@ WorkBuddy 的出站请求按官方桌面端发送；TraeWork、Trae Code、Trae 
 
 | 项 | 国内版 | 国际版 |
 |---|---|---|
-| 桌面端安装包 | WorkBuddy 5.11.3.43806934（macOS arm64） | WorkBuddy AI 5.11.7.44923190（macOS arm64） |
-| 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.176.0 | 2.176.0 |
+| 桌面端安装包 | WorkBuddy 5.13.1.46203104（macOS arm64） | WorkBuddy AI 5.12.5.46571376（macOS arm64） |
+| 内置 CLI（`@tencent-ai/codebuddy-code`） | 2.185.0 | 2.181.0 |
 | `applicationName`（product.json） | `WorkBuddy` | `workbuddy-ai` |
 
 2026-10-20 从官网下载两个安装包（当时国内版是 5.8.3、国际版是 5.8.4），只解包阅读，没有运行；国内版 5.9.3（2026-10-28）、国际版 5.9.4（2026-10-31）出来后照同样的做法重新对过，见[与桌面端 5.9.3 的对照](#与桌面端-593-的对照)和[与国际版桌面端 5.9.4 的对照](#与国际版桌面端-594-的对照)。要看的文件有三处：
@@ -19,6 +19,34 @@ WorkBuddy 的出站请求按官方桌面端发送；TraeWork、Trae Code、Trae 
 成长中心、积分补偿、新手礼包、试用只在官网网页上，同日读了 `www.workbuddy.cn` 成长中心页的前端代码。
 
 npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：用户实际跑的是安装包里的 CLI，网关在 UA 里报的也是它的版本号。npm 上的 CLI 几乎每天发一版，和桌面端不同步；只把 UA 里的 `CLI/<版本>` 换成 npm 的新版本，会凑出官方不存在的组合（5.8.3 的桌面端不会带 2.174.0 的 CLI），新版 CLI 多发或改发的头也对不上。
+
+### 与国际版桌面端 5.12.5 的对照
+
+2026-12-16 查询国际版更新接口（`https://www.workbuddy.ai/v2/update?platform=workbuddy-darwin-arm64`）并通过 HTTP Range 定向解包[国际版 `5.12.5.46571376`](https://download.codebuddy.ai/workbuddy/saas/darwin-arm64/WorkBuddy-darwin-arm64-5.12.5.46571376-fa32a818.zip)（macOS arm64，SHA-256 `28c430ebbdfb4c0d34cec2b8d85beed54afc3ee8164fd49d5efba0c67cfd8f3d`）中的 `cli/product.json`、`cli/package.json` 与 `app.asar` 主进程签到实现，只解包阅读、没有运行：
+
+- **版本与构建信息**：国际版桌面端升级至 `5.12.5`、内置 CLI 保持 `2.181.0`（`applicationName` 仍为 `workbuddy-ai`），`cli/product.json` 上报 `commit` 更新为 `fa32a818e8923b79bf4e17240ef9391f9ed128cb`、`releaseDate` 更新为 `1797266313020`（`2026-12-14T16:38:33.020Z`）。
+- **国际版开放每日签到**：`cli/product.json` 的 `productFeatures.DisableCheckin` 已由 `5.12.4` 的 `true` 改为 `false`，`productFeatures.UserGrowth` 仍为 `false`（成长任务、连登兑换、猫猫旅行、积分补偿仍仅国内版开放）。
+- **签到接口、业务码与请求头**：`app.asar` 中 `main/connector-harness-marketplace.js` 与 `main/account.js` 仍调用同一组端点 `POST /v2/billing/meter/checkin-activity-status` 与 `POST /v2/billing/meter/daily-checkin`（请求体 `{}`）；`mapCheckinStatus` 将业务码 `1001` 映射为 `AlreadyClaimed`、`1002` 为 `NotEligible`、`1003` 为 `EventEnded`，响应除 `credit` 外亦含 `daily_credit`、`bonus_credit`、`cumulative_days` 等字段。桌面端 `>= 5.12.0` 的 `buildCheckinHeaders` 在主进程存在 `WORKBUDDY_CLIENT_USER_AGENT` 环境变量（Electron 浏览器 UA）时会覆盖 `User-Agent`，否则沿用 axios 默认 `axios/1.16.1`。2026-12-16 真实国际版个人免费号（无 `X-Device-Token`、`User-Agent: axios/1.16.1`）在线实测：`checkin-activity-status` 返回 `200`（`active: true`、`daily_credit: 25`，里程碑 3/7/14 天），`daily-checkin` 返回 `200`（`credit: 25`、`daily_credit: 25`、`bonus_credit: 0`、`streak_days: 1`、`cumulative_days: 1`）；同日重复签到实际返回 HTTP `400 {"code":10001,"msg":"今天已签到，请明天再来"}`（`IsAlreadyCheckin` 已扩展句首前缀匹配以同时兼容 `1001` 与该带后缀文案）；签到奖励通过新免费一次性包 `TCACA_code_053_E7ena9i4Ov`（`Buddy AI Check-in Bonus Credits`，`grantSource: "daily_checkin"`）下发，已纳入 `freePackageCodes` 与 `oneOffPackageCodes`。国际版企业号／付费号签到与国内版是否返 `053`（未确认）。
+
+### 与国内版桌面端 5.13.1 及国际版桌面端 5.12.4 的对照
+
+2026-12-14 下载并完整解包[国内版 `5.13.1.46203104`](https://download.codebuddy.cn/workbuddy/saas/darwin-arm64/WorkBuddy-darwin-arm64-5.13.1.46203104-61cd03a9.zip)（macOS arm64，SHA-256 `224ab92793c6a6becf42a673fa67c83de028ef496291f258fecdd8c6f230fcea`，同版 Windows 包请求特征差异一致），只解包阅读、没有运行；并经 HTTP Range 定向抽核[国际版 `5.12.4.46031840`](https://download.codebuddy.ai/workbuddy/saas/darwin-arm64/WorkBuddy-darwin-arm64-5.12.4.46031840-59e2205b.zip)（macOS arm64，SHA-256 `07dca4706caa7c688c8a4beffe5096c0abee2e1d6caff8c86fd6bebf832acb8e`）的 OpenAI SDK 分块与 Electron `Info.plist`：
+
+- **版本与构建信息**：国内版桌面端升级至 `5.13.1`、内置 CLI 升级至 `2.185.0`（`applicationName` 仍为 `WorkBuddy`），`cli/product.json` 上报 `commit` 为 `61cd03a9f38abd03b26b467a1606cd7ee9ebdf1b`、`releaseDate` 为 `1796898039985`（`2026-12-10T10:20:39.985Z`）；国际版维持 `5.12.4` / 内置 CLI `2.181.0`（`commit` `59e2205b2b3942b3578cea867a676a1032508380`、`releaseDate` `1796730650529`）。
+- **运行时与 OpenAI SDK**：国内版 `5.13.1` 实测 Electron Framework `37.10.3`（Chromium `138.0.7204.251`）、内置 Node `v22.21.1`、后台 axios `1.16.1`，均未变化；国际版 `5.12.4` 亦核验 Electron Framework `CFBundleVersion` 为 `37.10.3`。两域 OpenAI Node SDK 均已由 `6.25.0` 升级至 `7.39.0`（国内版 `5.13.1` 位于 `lazy-lite-wb/5911.58530abe.mjs` 与 `9781.309b548f.mjs`，国际版 `5.12.4` 位于 `5992.5b53c01d.mjs` 与 `9781.309b548f.mjs`），网关同步将对话的 `X-Stainless-Package-Version` 更新为 `7.39.0`。
+- **`X-Agent-Core` 与 `X-Feature-Module`**：内置 CLI `2.185.0` 在模型请求（`axiosToFetchAdapter`）与联网搜索（`buildConversationHeaders`）均无条件附加 `X-Agent-Core: agent-cli`；`X-Feature-Module` 仅当 `ideType === "cli" && ideName === "cli"`（独立 CLI 运行）时由 `resolveFeatureModule` 返回 `cli_local`，桌面端主进程（`app/main/*`）从未配置 `featureModule`，因此桌面端不发送 `X-Feature-Module`。网关现对国内版对话与联网搜索补齐 `X-Agent-Core: agent-cli`（国际版 `5.12.4` / `2.181.0` 暂未引入，不发），两域均不发 `X-Feature-Module`。
+- **登录发起授权设备头（国内版 `5.13.1`）**：`app/main/server.js` 注册了 `device-report` 出站头提供者，按正则命中 `/\/auth\/state$/`、`/\/auth-v2\/realms\/[^/]+\/signin\/[^/]+\/login$/` 与 `/\/auth\/sessions\/report$/` 时附加 `X-Device-Id`、`X-Channel-Device-Id`（二者同为 `getStableDeviceId` 返回的小写 UUID，macOS 取小写 `IOPlatformUUID` 或持久化随机 UUID）与 `X-Device-Name`（`encodeURIComponent(deviceName.slice(0, 64))`）。网关现对国内版 `POST /v2/plugin/auth/state` 附加这三项（设备 ID 由本次登录链路确定性派生小写 UUID v4，设备名用 `MacBook%20Pro` 对齐 macOS 画像、`client_name="SaaS"` 旧行为不发；国际版 `5.12.4` 暂未引入，不发）。
+- **模型池限额业务码 `14024`**：内置 CLI `2.185.0` 新增 `14024`（`UsageLimitExceededModelPool`），官方中文提示为「该模型已到达使用限额，请切换其他模型或联系企业管理员调整额度」。网关将其归为按模型限流（`ErrSoftRate` + `IsModelPoolLimit`），只冷却当前账号的该模型（`CooldownModel` / `CooldownSoftForModel`），不把整号送入次日 04:00 的余额耗尽冷却。
+- **未确认边界**：`5.13.1` 新增的远程设备会话管理接口 `/v2/plugin/auth/sessions/report`、`/v2/plugin/auth/sessions/heartbeat`（后台服务按约 30 分钟心跳上报，用于远程多设备管理）网关暂不接入；本次均为静态解包与离线单测对齐，未用真实账号在线实测 `X-Agent-Core`、`/auth/state` 设备头与 `14024` 响应（未确认）。
+
+### 与国内版桌面端 5.12.3 及国际版桌面端 5.12.4 的对照
+
+2026-12-04 指纹监控仓库对两域 macOS arm64 稳定包——[国内版 `5.12.3.45538627`](https://download.codebuddy.cn/workbuddy/saas/darwin-arm64/WorkBuddy-darwin-arm64-5.12.3.45538627-ecf7b820.zip)（SHA-256 `e6a003b3f6634e7ad391b9dd5c0738d0a38296c7b9abd490d52d99c6936e6712`）与[国际版 `5.12.3.45607466`](https://download.codebuddy.ai/workbuddy/saas/darwin-arm64/WorkBuddy-darwin-arm64-5.12.3.45607466-0c00400a.zip)（SHA-256 `21dfff2d6436dd8dcb75c73898771d7f02ba364d3aa1e58dbf320ea0a1d3198e`）完成静态解包比对；2026-12-10 进一步核对[国际版 `5.12.4.46031840`](https://download.codebuddy.ai/workbuddy/saas/darwin-arm64/WorkBuddy-darwin-arm64-5.12.4.46031840-59e2205b.zip)（SHA-256 `07dca4706caa7c688c8a4beffe5096c0abee2e1d6caff8c86fd6bebf832acb8e`，同版 Windows 包请求特征差异一致）：
+
+- **版本与构建信息**：国内版桌面端为 `5.12.3`、国际版更新为 `5.12.4`，两域内置 CLI 仍为 `2.181.0`（`applicationName` 仍分别为 `WorkBuddy` 与 `workbuddy-ai`）。国内版上报 `commit` 为 `ecf7b820832c1ea9d8139651012fe64f67514636`、`releaseDate` 为 `1796233798698`（`2026-12-02T17:49:58.698Z`）；国际版上报 `commit` 更新为 `59e2205b2b3942b3578cea867a676a1032508380`、`releaseDate` 更新为 `1796730650529`（`2026-12-08T11:50:50.529Z`）。
+- **请求头、路径与业务码复核**：未发现官方删除网关在用项（国际版 `5.12.4` 相比 `5.11.7` 移除 `/v2/geoblock` 及旧版邀请记录接口，网关均未使用）。内置 CLI `2.181.0` 合入了此前在独立 CLI 2.177.0–2.179.0 出现的 `x-source-*`（仅发往 `tencentmaas.*` / `tencentcloudmaas.*` 域名，见[与 npm 2.177.0 的对照](#与-npm-21770-的对照)）以及 `14022`（`UsageLimitExceededDepartment`）、`14023`（`UsageLimitEnterprisePackageExhausted`）枚举与 `6003`、`6007`、`6008`、`14015` 业务码判断（`internal/upstream/bizcode.go` 已覆盖）；新出现的 `/v2${}/login/token` 属华为连接器（`exchangeHuaweiAuthCode`），`X-MFA-Token` 属账号面板 MFA 绑定，`X-Sandbox-Cluster-Id` 仅在沙箱调试会话按需写入。独立 npm CLI `2.184.0` 曾出现的 `X-Agent-Core` / `X-Feature-Module` 尚未进入内置的 `2.181.0`。
+- **官网注册链路核查（2026-12-14）**：国内站 `www.workbuddy.cn/profile/growth-center` 前端构建 `c3e784ac…` 将注册接口切为 `/auth-v2/realms/copilot/user/register` 并移除 `/auth/realms/copilot/overseas/user/register`；但实查国际站 `www.workbuddy.ai/login/register/user/complete`（构建 `1732db9b…`，`billing-j80JzzJY.js`）与 `www.workbuddy.ai/profile/growth-center`（构建 `5c3a2516…`）仍调用 `GET /auth/realms/copilot/overseas/user/register?userId=<uid>`，因此 `internal/upstream/global_register.go` 保持原路径不变。
+- **未确认边界**：本次基于监控仓库静态快照与源码差异同步，未单独重抽 `5.12.3`／`5.12.4` 包内 Electron Framework / Node 二进制与 OpenAI SDK 分块版本号，也未在线实测 `x-inference-caller*`（静态位于 `CODEBUDDY_INTERNAL_PROOF_HOSTS` 相关集合）是否出现在现用 SaaS 推理链路（未确认）。
 
 ### 与国内版桌面端 5.11.3 及国际版桌面端 5.11.4 / 5.11.7 的对照
 
@@ -160,8 +188,9 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 
 对话请求另有这些头和字段：
 
-- 对话请求由 OpenAI Node SDK 6.25.0 组好，再经内置 CLI 的 `axiosToFetchAdapter` 交给请求框架发出：SDK 加的头只去掉 `Authorization` 和 `User-Agent`，其余照发（只有设了跳过内部头的环境变量时才删）。所以对话的 `Accept` 是 SDK 的 `application/json`（`chat/completions` 不是二进制端点，走 `buildHeaders` 的默认 `Accept`；这版 SDK 流式也不改 `Accept`，由请求体 `stream:true` 决定流式），另带 8 个 `X-Stainless-*`：`Retry-Count: 0`（`maxRetries` 为 0，只发一次）、`Timeout: 1200`（SDK 把请求级超时回落到客户端超时，桌面端 `resolveRequestTimeoutMs` 默认 1200000ms，/1000）、`Lang: js`、`Package-Version: 6.25.0`、`OS: MacOS`（`normalizePlatform(process.platform)`，darwin → MacOS）、`Arch: arm64`（`normalizeArch(process.arch)`）、`Runtime: node`、`Runtime-Version`（运行 CLI 的 Node 的版本：桌面端以 `ELECTRON_RUN_AS_NODE` 在 Electron 里跑 CLI，两域 5.9.3 / 5.8.4 的 mac 包都是 Electron 37.10.3、内置 Node `v22.21.1`，2026-10-28 分别读 `Electron Framework` 实测，国际版 5.9.4 也一样）。SDK 所在的分块（`lazy-lite-wb/3043.50ee4dca.mjs`）5.8.3 和 5.9.3 一字不差，国际版 5.9.4 内置的 CLI 和国内版 5.9.3 相同。网关 2026-10-28 起照这组值发（`injectSDKHeaders`）：`OS` / `Arch` 不取网关所在机器而是照设备指纹（`deviceOS` / `deviceArch`）映射，与设备信息同源；`client_name="SaaS"`（旧行为）不伪装桌面端，不发 `X-Stainless-*`，`Accept` 回落 `application/json, text/event-stream`；
+- 对话请求由 OpenAI Node SDK 7.39.0 组好（5.8.3–5.11.4 为 6.25.0，2026-12-14 实测国内版 5.13.1 与国际版 5.12.4 均已升至 7.39.0），再经内置 CLI 的 `axiosToFetchAdapter` 交给请求框架发出：SDK 加的头只去掉 `Authorization` 和 `User-Agent`，其余照发（只有设了跳过内部头的环境变量时才删）。所以对话的 `Accept` 是 SDK 的 `application/json`（`chat/completions` 不是二进制端点，走 `buildHeaders` 的默认 `Accept`；这版 SDK 流式也不改 `Accept`，由请求体 `stream:true` 决定流式），另带 8 个 `X-Stainless-*`：`Retry-Count: 0`（`maxRetries` 为 0，只发一次）、`Timeout: 1200`（SDK 把请求级超时回落到客户端超时，桌面端 `resolveRequestTimeoutMs` 默认 1200000ms，/1000）、`Lang: js`、`Package-Version: 7.39.0`、`OS: MacOS`（`normalizePlatform(process.platform)`，darwin → MacOS）、`Arch: arm64`（`normalizeArch(process.arch)`）、`Runtime: node`、`Runtime-Version`（运行 CLI 的 Node 的版本：桌面端以 `ELECTRON_RUN_AS_NODE` 在 Electron 里跑 CLI，国内版 5.13.1 与国际版 5.12.4 的 mac 包实测 Electron Framework 仍为 37.10.3、内置 Node `v22.21.1`）。网关 2026-10-28 起照这组值发（`injectSDKHeaders`）：`OS` / `Arch` 不取网关所在机器而是照设备指纹（`deviceOS` / `deviceArch`）映射，与设备信息同源；`client_name="SaaS"`（旧行为）不伪装桌面端，不发 `X-Stainless-*`，`Accept` 回落 `application/json, text/event-stream`；
 - `X-Agent-Intent: craft`、`X-Agent-Type: main`、`X-Agent-Purpose: conversation`；
+- `X-Agent-Core: agent-cli`：2.185.0 起才有（国内版 5.13.1，由 `axiosToFetchAdapter` 写入）；国际版 5.12.4 / 5.12.5 内置的 2.181.0 暂未发送。同版 CLI 里的 `X-Feature-Module` 仅独立 CLI 模式发送 `cli_local`，桌面端不发。网关仅对国内版发送 `X-Agent-Core: agent-cli`，两域均不发 `X-Feature-Module`；
 - `X-Agent-Runtime: local-agent`：2.165.0 起才有（国内版 5.9.3、国际版 5.9.4），取会话元数据的 `agentRuntime`，桌面端给本机的会话设 `local-agent`；国际版 5.8.4 内置的 2.161.0 不发。网关两域都发（国际版 2026-10-31 起）；
 - `X-IDE-Name` / `X-IDE-Type: WorkBuddy`，`X-IDE-Version` 为桌面端版本；
 - `X-Private-Data`：告诉上游能不能拿这段对话做模型优化，`"true"` 是不允许。2.161.0（国际版 5.8.4，以及国内版 5.8.3）：设置里的 `enableModelOptimization` 设过就照设置；没设过、且产品开关 `DisableYuanbaoChannel` 为真（两个域的安装包都是）时发 `"true"`。2.165.0（国内版 5.9.3、国际版 5.9.4）改了：设过照设置；没设过时先看产品开关 `DefaultModelOptimizationOff`（国内版包里是 `false`、国际版是 `true`，为真时直接发 `"true"`；经 `abTestService` 读，远端配置会不会改它未确认），再看是不是企业版（`isEnterpriseEditionAccount`：有企业 id，或账号类型是 `ultimate`、`exclusive`），结果国内版个人号发 `"false"`、企业号发 `"true"`，国际版都发 `"true"`。网关默认一律发 `"true"`，国际版和官方没动过开关时一样，对国内版等于用户在桌面端手动关了这个开关（2026-10-28 定）；打开 `upstream.model_optimization` 时个人号发 `"false"`、企业号仍发 `"true"`，和 5.9.3 没动过开关时一样（5.9.3 手动打开的话企业号也发 `"false"`，网关取保守的一边）；
@@ -187,7 +216,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 
 内置 CLI 的 WebSearch 工具（2.165.0 / 2.176.0 的 `performWebSearch`，2026-10-31 读国内版 5.9.3 与国际版 5.9.4 安装包、2026-11-24 复核国内版 5.11.3 与国际版 5.11.4）不经请求框架，用 Node 原生 `fetch` 发 `POST <对话入口>/agenttool/v1/search`，20 秒超时。网关照这份发（`upstream/search.go`），不复用对话的头（原版 linguo2625469 是复用 `ChatHeaders` 再改几项）：
 
-- 请求头只有这些：`Accept: application/json`、`Content-Type: application/json;charset=UTF-8`、`X-Requested-With: XMLHttpRequest`、`User-Agent: CLI/<版本>`（版本是客户端信息里的 `platformVersion`，取产品配置的 `productVersion`，在桌面端里就是桌面端版本；`CLI` 是默认平台名常量）、`Authorization`、`X-Agent-Intent`（会话的模式，默认 `craft`）、`X-Agent-Runtime`（同对话，见[几类请求](#几类请求)）、`X-Conversation-ID`、`X-Conversation-Request-ID`（没有时是空串）、`X-Conversation-Message-ID` 与同值的 `X-Request-ID`（每次新生成的 `uuidv7()` 去连字符）、`X-Product`、`X-IDE-Type`、`X-IDE-Name`、`X-IDE-Version`（同 UA 里的版本）、`X-User-Id`、`X-Department-Info`（总是带，没有部门时是空串），5.11.3 / 5.11.4 起再经 `customHeadersProvider.applyTo` 带桌面端透传的 `X-Client-Version`、`X-Client-Platform: macos`、`X-Client-Product`（国内 `WorkBuddy`、国际 `workbuddy-ai`）。不带企业头（`X-Enterprise-Id`、`X-Tenant-Id`）、`X-Domain`、`X-Stainless-*` 和链路头；`Accept-Language: *`、`Sec-Fetch-Mode: cors`、`Accept-Encoding: br, gzip, deflate` 是原生 fetch（undici）自己加的。内网版（IOA）的默认头、专家会话的自定义头官方另加，网关都不涉及。`client_name` 配成 `SaaS`（旧行为）时同对话，不带 `X-IDE-*` 和 `X-Client-*`；
+- 请求头只有这些：`Accept: application/json`、`Content-Type: application/json;charset=UTF-8`、`X-Requested-With: XMLHttpRequest`、`User-Agent: CLI/<版本>`（版本是客户端信息里的 `platformVersion`，取产品配置的 `productVersion`，在桌面端里就是桌面端版本；`CLI` 是默认平台名常量）、`Authorization`、`X-Agent-Intent`（会话的模式，默认 `craft`）、`X-Agent-Runtime`（同对话，见[几类请求](#几类请求)）、`X-Agent-Core: agent-cli`（国内版 5.13.1 / CLI 2.185.0 起经 `buildConversationHeaders` 附加，国际版 5.12.4 / 5.12.5 暂不发；不发 `X-Feature-Module`）、`X-Conversation-ID`、`X-Conversation-Request-ID`（没有时是空串）、`X-Conversation-Message-ID` 与同值的 `X-Request-ID`（每次新生成的 `uuidv7()` 去连字符）、`X-Product`、`X-IDE-Type`、`X-IDE-Name`、`X-IDE-Version`（同 UA 里的版本）、`X-User-Id`、`X-Department-Info`（总是带，没有部门时是空串），5.11.3 / 5.11.4 起再经 `customHeadersProvider.applyTo` 带桌面端透传的 `X-Client-Version`、`X-Client-Platform: macos`、`X-Client-Product`（国内 `WorkBuddy`、国际 `workbuddy-ai`）。不带企业头（`X-Enterprise-Id`、`X-Tenant-Id`）、`X-Domain`、`X-Stainless-*` 和链路头；`Accept-Language: *`、`Sec-Fetch-Mode: cors`、`Accept-Encoding: br, gzip, deflate` 是原生 fetch（undici）自己加的。内网版（IOA）的默认头、专家会话的自定义头官方另加，网关都不涉及。`client_name` 配成 `SaaS`（旧行为）时同对话，不带 `X-IDE-*` 和 `X-Client-*`；
 - 请求体：`{"query": <搜索词>, "type": "text2text", "max_results": 5, "allowed_domains": [...], "freshness": "..."}`，后两个有才带，字段顺序照官方；域名黑名单不单独传，拼在搜索词后面：`<搜索词> (-site:a.com -site:b.com)`。搜索词至少 2 个字、`freshness` 的写法（`d`、`d1`～`d30`、`m`、`m1`～`m12`、`y`、`y1`～`y5`），官方在发请求前就校验，网关同样；
 - 回应：HTTP 不是 2xx，或回应体的 `code` 不是 0，官方都当失败；网关按[错误码](#错误码)归类，决定罚不罚号（见 [API 参考](api.md#联网搜索)）。结果按 `title`（空的写 `Untitled`）、`url`、`snippet`、`site`、`favicon` 整理，链接不是 http/https 的条目去掉，图标不安全的只去掉图标，去掉过条目时 `total_results` 改成剩下的条数（`filterUnsafeResults`）。官方还拿本地的恶意域名库再筛一遍，网关没有这个库，不筛；
 - 交给模型的文字照官方 `formatSearchResults`：`# Search Results for "<搜索词>"`，每条是 `## <序号>. [<标题>](<链接>)`、摘要、`**URL:** <链接>`、`---`，最后一行 `*Found N result(s) • Provider: <提供方> • Search performed on <UTC 日期>*`；没有结果时是 `No search results found for query: "<搜索词>"`，结果都被筛掉时是 `No safe search results found for query: "<搜索词>"`。
@@ -219,7 +248,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 | `POST /billing/meter/get-user-resource-free-packages` | 免费包代码、`Status: [0, 3]`，加上当天（台湾时间）的 `SlicePeriodStartTime` / `SlicePeriodEndTime` |
 
 - 国际版三个同时发。国内版先发汇总和免费包，汇总显示是纯免费号（`isFreeOnlySummary`：`IsPaidUser` 为假、订阅包没有或是免费包、各档都是免费包，一档都没有不算）就不查付费包（`skipPaidForFreeUser`，5.9 起；调用方带 `force` 时照查，网关一律按不带算）；汇总没查到照查。
-- 付费包代码 5.9 起多了 BuddyOne 会员 `TCACA_code_043`，5.8.3 / 5.8.4 没有。
+- 付费包代码 5.9 起多了 BuddyOne 会员 `TCACA_code_043`，5.8.3 / 5.8.4 没有；2026-12-16 国际版线上实测每日签到奖励通过未写入客户端静态枚举的新免费一次性包 `TCACA_code_053_E7ena9i4Ov`（`Buddy AI Check-in Bonus Credits`）下发，已加入免费包查询列表与一次性包集合。
 - 两个列表按 `ResourceId` 去重；按天发放的包（`CapacityType` 4）有当天的发放明细时用明细，其余用 `CycleCapacitySizePrecise` / `CycleCapacityRemainPrecise`（字符串）。
 - 余额以汇总为准；汇总没查到时用逐包合计，同时有几个订阅档只算排在最前的一个（`excludeSuppressedPlanBase`：先比档位，BuddyOne 会员、旗舰、高级、专业、青春、专业试用、免费月包依次往后，再让没用完的、额度大的在前）。这条 5.9.3 只对国内版做，5.9.4 起两域都做，专业试用那两档也是 5.9.4 才排进去。
 - 官方三个请求任一失败，这次查询就整次算失败、不显示积分（`refusing to report incomplete credits`）。网关从宽：两个列表任一失败算查询失败，汇总失败时照用逐包合计（2026-10-20 生产实测两者一致）。
@@ -243,13 +272,13 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 - 2026-10-01 实测上游按 `DeductionEndTime` 先到期先扣（两个号一致）；
 - 1.8.0 及以前，面板「检查」一律先读 `DeductionEndTime`（订阅、体验类包会显示成好几年后到期），快照和快过期加权一律读 `CycleEndTime`，两边对不上；国际版的 `008`、`006` 也当刷新的包算。
 
-签到照官方先查状态再签（`AuthService` 的 `getCheckinStatus`、`claimDailyCheckin`，头见上文）：`POST /v2/billing/meter/checkin-activity-status`，活动没开（`active` 为假）就不签，今天已签（`today_checked_in`）也不签；状态查不到时照常签，再 `POST /v2/billing/meter/daily-checkin`。产品开关 `DisableCheckin` 为真（国际版）时官方两条都不发，网关的签到同样跳过国际版号。
+签到照官方先查状态再签（`AuthService` 的 `getCheckinStatus`、`claimDailyCheckin`，头见上文）：`POST /v2/billing/meter/checkin-activity-status`，活动没开（`active` 为假）就不签，今天已签（`today_checked_in`）也不签；状态查不到时照常签，再 `POST /v2/billing/meter/daily-checkin`。国际版自桌面端 `5.12.5` 起将 `productFeatures.DisableCheckin` 改为 `false`，现与国内版个人号共用同一套先查后签流程（按账号域走各自 `billingBase`）；企业号仍跳过签到，国际版成长任务 / 连登兑换等因 `UserGrowth: false` 仍跳过。
 
 ### 积分获取的积分数
 
 面板「积分获取」逐笔记的积分数都取官方回应里的值，读法如下：
 
-- 签到：`daily-checkin` 回应 `data.credit`。官方桌面端 5.9.3（`app/main/account.js` 的 `checkin()`）同样读 `credit`、`streak_days`、`is_streak_day`，缺了当 0；没给积分数的一次不记。
+- 签到：`daily-checkin` 回应 `data.credit`（若为 0 则回落 `daily_credit + bonus_credit`）。官方桌面端 `5.9.3`（`app/main/account.js` 的 `checkin()`）读 `credit`、`streak_days`、`is_streak_day`，`5.12.5` 另带 `daily_credit`、`bonus_credit`、`cumulative_days`，缺了当 0；没给积分数的一次不记。
 - 成长任务领奖（网页、小程序两种）：`data.credit`，`already_claimed` 为真的不记；只给成长值（`energy`）的不记。
 - 积分补偿：领取回应的 `credit`，没带就用补偿状态里的 `credit_num`。
 - 猫猫旅行：`data.reward_credit`；新手礼包：`data.credit`。
@@ -262,7 +291,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 
 | 请求 | 路径 | 另带的头 |
 |---|---|---|
-| 发起授权 | `POST /v2/plugin/auth/state?platform=<platform>`，请求体 `{}` | `X-Domain`（登录域）、`X-Custom-Channel-Id: unknown`、有设备令牌时 `X-Device-Token`、四个 `X-No-*: true` |
+| 发起授权 | `POST /v2/plugin/auth/state?platform=<platform>`，请求体 `{}` | `X-Domain`（登录域）、`X-Custom-Channel-Id: unknown`、有设备令牌时 `X-Device-Token`、四个 `X-No-*: true`；国内版 5.13.1 起另带 `X-Device-Id`、`X-Channel-Device-Id`（同值小写 UUID v4）与 `X-Device-Name: MacBook%20Pro`（`client_name="SaaS"` 旧行为不发；国际版 5.12.5 暂不发） |
 | 轮询令牌 | `GET /v2/plugin/auth/token?state=<state>` | 四个 `X-No-*: true` |
 | 取账号（国内版） | `GET /v2/plugin/account` | `Authorization`、`X-Domain` |
 | 取账号（国际版） | `GET /v2/plugin/login/account?state=<state>` | `Authorization`、`X-Domain`、`X-No-User-Id` 等三个 |
@@ -288,11 +317,11 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 1. `POST /v2/plugin/auth/token/refresh`，请求体 `{}`，头是请求框架的公共头加 `X-Domain`、`X-Refresh-Token`、`X-Auth-Refresh-Source: plugin` 和根 span 的链路头（见[登录](#登录)）；
 2. 用新令牌取账号：国内版 `GET /v2/plugin/account`（`fetchCurrentAccount`），国际版 `GET /v2/plugin/accounts`（`getAccountSnapshot`），带同一条链路；
 3. 取到的账号照 `mergeCurrentAccountDetails` 合并进本地账号：在 uid 相同的账号里，先挑类型和企业 id 都相同的恰好一个，再挑企业 id 相同的恰好一个（本地有企业 id 时），再挑 `lastLogin` 为真、个人版与否和本地一样的恰好一个（本地没有企业 id 时）；挑出的账号的字段盖到本地，uid 和类型保留本地的。挑不出来就保留本地账号，照常用新令牌。
-4. 刷新失败、新访问令牌和旧的一样、取不到账号（国内版 `data` 为空、国际版列表为空），或者身份变了，都算刷新失败，新令牌不保存。身份按 `getAuthenticationAuthorityKey` 比：uid、账号类型、企业 id、`oneidAccountId`、部门全名、`idp`、令牌的 `tokenType` 和登录域，缺这个键和空串算不同的值；本地有 `idp` 而合并后为空时沿用本地的（`normalizeAndAssertRefreshedAuthority`）。
+4. 一次性轮换与防重放保护（偏离官方以防整条令牌链作废）：官方在刷新后取不到账号或身份变了时不保存新令牌，但上游 `idsvc` 实际执行一次性 `refreshToken` 轮换与重放吊销（旧 RT 再用一次即回 `12153: invalid_grant: refresh token revoked` 并作废整条链）。因此网关在第一步 `POST /v2/plugin/auth/token/refresh` 成功返回新令牌后**立即写回内存并原子落盘**，不再因第二步只读拉取账号（超时/429/5xx，仅单独重试只读 GET 一次）失败或身份字段漂移（`getAuthenticationAuthorityKey` 差异改为 WARN 日志记录具体变化字段且不覆盖本地身份资料）而丢弃已轮换的新 `refreshToken`。同时，刷新请求本身仅在发包前失败（DNS/拨号/TLS 握手未写出请求）时换 IP 重发，国内版单次刷新超时放宽至 15 秒、刷新后取账号放宽至 8 秒；请求已发出后的 5xx/超时绝不重放旧 RT。
 
-同一时刻只放一个刷新出去：官方 `AuthenticationManager.scheduleRefreshSession` 发现已有刷新在途就等它的结果（日志 `[AuthRefresh] joined: reason=in-flight`）。网关按账号做同样的合并：对话前临近过期的刷新、保活、签到工具同时刷同一个号时，只有第一个真正发请求，其余的等它的结果（照上游 linguo2625469 `3c4eb88`）。上游 #215 报告刷新令牌用过一次再用会回 12153、整条令牌链作废；本仓库早先实测并发两次刷新都成功，没复现，未确认。另外，刷新回 12153 时网关会重读一次凭证文件：文件里的刷新令牌已经被别的进程（例如同时跑的签到工具）换过，就用文件里的令牌再刷一次。
+同一时刻只放一个刷新出去：官方 `AuthenticationManager.scheduleRefreshSession` 发现已有刷新在途就等它的结果（日志 `[AuthRefresh] joined: reason=in-flight`）。网关按账号做同样的合并，并在单飞锁内二次确认到期状态（`RefreshTokenIfNeeded`）或已用令牌是否已更新（`RefreshAfter401`），防止并发请求前后脚触发重复轮换。另外，刷新回 12153 时网关会重读一次凭证文件：文件里的刷新令牌已经被别的进程（例如同时跑的签到工具）换过，就用文件里的令牌再刷一次。
 
-网关从 1.1.2 起把这些字段原样存进凭证文件（账号的 `type`、`oneidAccountId`、`idp`、`departmentFullName`，令牌的 `tokenType`），登录时写，刷新后更新，照上面的规则挑账号、比对身份。1.1.2 以前的凭证文件没有账号类型（账号接口每次都返回 `type`，有没有它就能分出新旧文件），这种文件第一次刷新时挑账号不看类型、只补字段不比对，之后就照官方比对。身份变了时官方要求重新登录；网关和别的刷新失败一样记一次失败，旧访问令牌照用到过期。1.1.2 以前国内版取到的 uid 对不上算刷新失败，官方不算。
+网关从 1.1.2 起把这些字段原样存进凭证文件（账号的 `type`、`oneidAccountId`、`idp`、`departmentFullName`，令牌的 `tokenType`），登录时写，刷新后更新，照上面的规则挑账号、比对身份。1.1.2 以前的凭证文件没有账号类型（账号接口每次都返回 `type`，有没有它就能分出新旧文件），这种文件第一次刷新时挑账号不看类型、只补字段不比对，之后就照官方比对；如遇上游返回身份字段变化，网关记录具体差异字段并保留新令牌，避免丢弃已轮换的刷新令牌引发后续 `12153`。1.1.2 以前国内版取到的 uid 对不上算刷新失败，官方不算。
 
 到期时间：官方按 `calculateExpiresAt` 用 `Date.now() + 1000 × expiresIn` 算，存的是毫秒；网关的凭证文件存秒。网关从 1.5.1 起读凭证时两种都认，大于 10¹¹ 的按毫秒换成秒；第三方（cockpit 格式）导入同样按此规则归一化，缺省或非正的 `expires_at` 保持 `0` 交由首次请求或保活刷新补齐真实到期时间，不再伪造未来到期时刻。此外，出站请求（对话、联网搜索、积分与签到、上报、模型目录）若收到非 `12153` 的 HTTP 401（如 APISIX 网关拦截提前失效的 `accessToken` 返回 401 HTML），而账号持有 `refreshToken`，网关会照官方 OpenAI SDK auth retry 与请求框架 `AuthRefreshHttpInterceptor` 按需单飞刷新一次、原子落盘并原位重发一次；若刷新接口返回 `12153`（如 `refresh token revoked` 或 `Offline user session not found`），则直接透出 `12153` 供禁用计数与排障。
 
@@ -346,7 +375,7 @@ npm 上更新的 CLI 只作对照，取值以安装包内置的版本为准：�
 其他请求：
 
 - 拉模型目录 `/v3/config`：5 秒总预算内依次试主入口、备用入口、备用 IP；408、502、503、传输错误，或者 200 但目录不能用（官方 `isPersistableProductConfiguration`）时换下一个，504 不换。剩余预算不到 250 毫秒就不再试，但上一步是超时或目录不能用时，下一步另给 3 秒。
-- 登录和刷新令牌不换入口（`loginPreselect: false`）。发起授权和刷新令牌在 408、502、503、传输错误，或者 2xx 但内容无效时，依次换 HTTPDNS 地址重发；轮询和取账号不换。每次尝试单独计时：发起授权、刷新令牌 8 秒，轮询、取账号 4 秒。
+- 登录和刷新令牌不换入口（`loginPreselect: false`）。发起授权在 408、502、503、传输错误，或者 2xx 但内容无效时依次换 HTTPDNS 地址重发（每次尝试 8 秒）；刷新令牌因上游执行一次性轮换，网关**仅在发包前传输失败（DNS / 拨号 / TLS 握手未写出请求）时换 HTTPDNS 地址重发**（每次尝试放宽至 15 秒），请求已发出后的 408/502/503/超时不再重放旧 RT；轮询（4 秒）和取账号（登录 4 秒、刷新后同步 8 秒）不换 IP。
 
 HTTPDNS 用腾讯云的服务，照官方的做法：
 
@@ -374,7 +403,7 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 
 网关照做（`proxy.go`），不同之处：
 
-- 多认 `ALL_PROXY`、`all_proxy`（排在最后）和 `socks5`、`socks5h` 代理，两种 socks 都把域名交给代理解析（同 Go 标准库）。
+- 多认 `ALL_PROXY`、`all_proxy`（排在最后）和 `socks5`、`socks5h` 代理；对齐 `curl` 语义：`socks5://` 在网关本地解析域名（IPv4 优先、IPv6 兜底）后把 IP 交给代理，`socks5h://` 把域名交给代理解析，隧道内 TLS 的 SNI、证书校验与 HTTP `Host` 均保持原域名。
 - 隧道自己建（`CONNECT` 只带 `Host` 和 `Proxy-Authorization`），隧道里照样用 uTLS 复刻官方的 ClientHello（见[没对齐或没实测的](#没对齐或没实测的)里的传输层），上游看到的指纹和直连一样，`proxy_test.go` 锁死。不用 Go 的 `http.Transport.Proxy`：设了它，https 请求改由标准库自己握手，指纹会丢。
 - 设了但用不了的值（协议不认、地址写错）启动时记一行 WARN、出站直连；官方是不提示直接直连。用上的代理也在启动时记一行，不带用户名密码。
 
@@ -443,7 +472,7 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 
 国际版 `product.json` 里有这几项（5.8.4、5.9.4 都有），国内版都没开：
 
-- `DisableCheckin: true`、`UserGrowth: false`：国际版没有签到和成长任务，网关对国际版账号也都跳过；
+- `DisableCheckin: true`、`UserGrowth: false`（`5.9.4`–`5.12.4`）：当时国际版未开放签到与成长任务；自国际版 `5.12.5` 起 `DisableCheckin` 已改为 `false`（已放开签到），`UserGrowth` 仍为 `false`（成长任务仍跳过）；
 - `DisableActivityBanner: true`；
 - `DefaultModelOptimizationOff: true`：5.8.4 内置的 2.161.0 不读它，5.9.4 内置的 2.165.0 起影响 `X-Private-Data`。
 
@@ -460,6 +489,7 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 | `14003` | `RateLimitError` | 临时限流，原请求退避重发（0.5 秒起、封顶 32 秒） | 只冷却这个号的这个模型约 30 秒，当场换号 |
 | `6001` `6002` `6005` `6006` | `CraftRateTPS/TPM/RPS/RPMLimit` | 同上 | 有重置时间就冷却到那时，没有就同 14003 |
 | `6000` `6003` `6004` `6007` `6008` | `CraftRateLimit`、`CraftRateTPH/TPD/RPH/RPDLimit` | 不自动重发 | 按模型冷却到上游给的重置时间，换别的模型照样用 |
+| `14024` | `UsageLimitExceededModelPool` | 模型池额度到达上限，提示切换模型或联系管理员调整 | 按模型冷却（`CooldownModel` / `CooldownSoftForModel`），无论是否带重置时间都只影响该账号的该模型，换别的模型照样用 |
 | `14001` `14012` `14013` `14014` `14018` `14019` `14022` `14023` | `UsageLimitExceeded*`、`UsageLimitUserExhausted`、`UsageLimitNoTokenBudget`、`UsageLimitEnterprisePackageExhausted` | 额度用完（`isQuotaExhaustedError`），不重试 | 余额不足，冷却到次日 04:00 |
 | `14015` | `UsageLimitLicenseExpired` | 归授权过期 | 账号软冷却 |
 | `14016` `14017` | `UsageLimitEnterpriseNotActivated`、`UsageLimitUserNotActivated` | 归未激活 | 账号软冷却 |
@@ -469,7 +499,9 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 | `6022` | 桌面端容量排队的 `USER_LIMIT` | 这个用户排队的数量到上限，只提示，不自动重发 | 不罚账号，换下一个号；都回 6022 时回 503 + `upstream_busy` |
 | `11115` | `ContextTooLong` | 归输入超长 | 不罚账号、不换号，原文返回；文案照 `isInputLengthError` 的词表与正则认 |
 
-`14022`（`UsageLimitExceededDepartment`，部门额度用完）和 `14023`（企业资源包用完）桌面端 5.9.3 内置的 CLI 2.165.0 还没有，npm 上的官方 CLI（`@tencent-ai/codebuddy-code` 2.179.0 读包）已列进 `isQuotaExhaustedError` 的码集合。网关和别的额度码一样冷却到次日 04:00，余额刷新发现恢复就提前解冻；部门额度、企业资源包实际什么时候恢复未确认，没见过实际响应。
+`14022`（`UsageLimitExceededDepartment`，部门额度用完）和 `14023`（企业资源包用完）桌面端 5.9.3 内置的 CLI 2.165.0 还没有，npm 上的官方 CLI（`@tencent-ai/codebuddy-code` 2.179.0 读包）已列进 `isQuotaExhaustedError` 的码集合，桌面端 5.12.3 内置的 2.181.0 已合入。网关和别的额度码一样冷却到次日 04:00，余额刷新发现恢复就提前解冻；部门额度、企业资源包实际什么时候恢复未确认，没见过实际响应。
+
+`14024`（`UsageLimitExceededModelPool`，模型池使用限额）随国内版 5.13.1 内置 CLI 2.185.0 引入，官方文档提示用户切换其他模型而非整号耗尽。网关将其归为 `ErrSoftRate` 并按模型单独冷却（有重置时间按重置时间封顶 `soft_rate_max`，无重置时间按当前账号的软冷却退避时长只冷却 `(uid, model)`），换用其他模型不受影响；真实线上响应体是否附带重置时间未确认。
 
 容量排队的三个码不在内置 CLI 里，在桌面端，网关怎么排见[容量排队](#容量排队)。`6021` 上游 linguo2625469 `f14f374` 生产见过 `429 {"code":6021,"msg":"queue.full.title"}`（以前落进通用 429，逐号软冷却，2 秒内整池健康号全被冷却）；`6020`、`6022` 没见过实际响应。
 
@@ -526,11 +558,16 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 - 同一天测了「换号再换回」：对话在 A 号上聊第 1、2 轮，第 3、4 轮换到 B 号（1.6.0 在 B 号上用了新的会话 id），第 5、6 轮回到 A 号、用回原来的 id，都命中 10432 token。B 号上用新 id 的两轮也命中了 10368 token，和上一条「换新 id，别的号 0/9」对不上；回到 A 号命中的 10432 token 比 A 号上任何一轮的提示词都长，只能是 B 号第 4 轮（10438 token）写进的缓存。推测上游按会话 id 把请求分到某台机器、缓存按内容记在机器上，B 号的新 id 碰巧分到了同一台，未确认；
 - 串会话：两个域、4 个模型（`deepseek-v4.1-flash`、`glm-5.2`、`glm-5.3`、`kimi-k2.8-preview`）共 29 次，用同一个会话 id 发不相干的内容，都没有带出别的对话的内容。2026-10-28 又用 `glm-5.3-flash` 补测：一段对话让模型记暗号，另一段对话用同一个会话 id 问暗号，分和记暗号的请求同时发、之后发、用同一个轮次 id、在自己的第二轮问四种；只算和记暗号的请求落在同一个号上的，两个域共 25 次，也都没有带出；
 - 国际版要求第一条消息是 `system`：没有，或者放在第二条，都回 400 `code 11128`；第一条是 `developer` 也是 11128。网关会把 `developer` 改成 `system`，没有 `system` 时自动补一条；
-- 个人免费号调 GPT、Gemini、Grok 回 `11158`（这类用户不能用），所以这几个模型没测到。
+- 个人免费号调 GPT、Gemini、Grok 回 `11158`（这类用户不能用），所以这几个模型没测到；
+- 2026-12-16 用真实国际版个人免费号（无 `X-Device-Token`）按 `5.12.5` 形状在线复核：
+  - `POST /v2/billing/meter/checkin-activity-status`（3 个个人号）、`POST /v2/billing/meter/daily-checkin`（`User-Agent: axios/1.16.1`）均返回 `200` 并实际到账 `25` 积分（`streak_days: 1`、`cumulative_days: 1`、`tomorrow_credit: 25`）；同日重复签到返回 HTTP `400 {"code":10001,"msg":"今天已签到，请明天再来"}`；
+  - 签后 `POST /billing/meter/get-user-resource-summary`（三号均返回 `200`）汇总积分增加 `25`，新增包代码 `TCACA_code_053_E7ena9i4Ov`（`Buddy AI Check-in Bonus Credits`、`grantSource: "daily_checkin"`），加进 `free-packages` 请求列表后 `get-user-resource-free-packages` 返回 `200` 且与汇总对齐；`/billing/meter/get-user-resource-paid-packages` 返回 `200` 空列表；
+  - `GET /v3/config` 与 `GET /v3/config?platform=workbuddy-ai` 均返回 `200`（`34` 个模型）；
+  - `POST /v2/chat/completions`（`5.12.5` 请求头、`model: "deepseek-v4.1-flash"`、`stream: true`、首条为 `system` 消息）返回 `200` `text/event-stream` 并正常输出内容与 `[DONE]`。
 
 ## 没对齐或没实测的
 
-- 真正领到的那一次没有试到：抽奖（实测的号都没有次数）、积分补偿（都已领过）、小程序任务（没有已完成的）、签到成功（当天都已签）。这几样都按新形状用必然失败的参数试过，路径和认证是对的，见[国内版域名](#国内版域名)。
+- 真正领到的那一次还没在所有场景都试到：抽奖（实测的号都没有次数）、积分补偿（都已领过）、小程序任务（没有已完成的）、国内版签到成功与成长任务领奖（未测）；国际版个人免费号每日签到成功、重复签到与奖励包已于 2026-12-16 在线实测通过。
 - 扫码登录只走了国内版：国际版的发起授权、轮询、取账号按新形状实测正常，扫码那一步没做。
 - 设备信息是挑的一台常见 Mac 配置，不是哪台真机，见[设备与平台](#设备与平台)。
 - 小程序事件（开学季、小程序任务）里的会话 id、轮次 id 按桌面端的形状生成，小程序没有源码可对照，没确认。
@@ -543,7 +580,7 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
   - WorkBuddy 桌面链路未采用官网网页的浏览器配置：网页走 HTTP/2 和 Chrome 的 TLS 握手，HTTP/2 才有的 `priority` 头网关也没有；网关伪装的是桌面端（HTTP/1.1），不是浏览器，所以不去对齐网页那套指纹。
   - 未实测：本地抓包复刻与单元测试已过，生产上线后的流式对话还没回归（上线后看日志）。
 - 企业号：模型目录、积分、请求头里的企业身份都照官方改了，池里没有企业号，都没有实测；国际版企业号同样。
-- 签到、领奖、接受任务、兑换、补签卡、新手礼包领取、试用：只用必然失败的参数试过，真正成功的那一次要上线后看日志；上报没有实测。
+- 国内版签到、领奖、接受任务、兑换、补签卡、新手礼包领取、试用：只用必然失败的参数试过，真正成功的那一次要上线后看日志（国际版个人免费号每日签到已于 2026-12-16 实测成功）；上报没有实测。
 - 官网网页的 UA 固定为一个 Mac Chrome 152 的值，`Sec-CH-UA` 由版本号推算；小程序 web-view 的 iOS、微信版本号是挑的近期值；网页登录码请求的头取自 Node 内置 fetch 的源码。这几样都没有抓包确认，见[官网网页的请求](#官网网页的请求)。
 - 备用入口与 HTTPDNS 的切换只在生产上验证了「查得到、钉 IP 能用」，主入口真正出错时的切换没有遇到过，靠离线测试覆盖。
 - 出站代理只做了离线测试（假的 CONNECT、SOCKS5 代理），没有经真实代理连过上游，见[出站代理](#出站代理)。
@@ -610,9 +647,9 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 
 | 平台／操作 | 本仓库请求与处理 | 固定依据 |
 |---|---|---|
-| Trae 国内授权 | PKCE `/authorization`，回调为 `http://127.0.0.1:1024/authorize`，读取 `authCodeInfo.AuthCode`，向 `api.trae.com.cn` 发 `POST /trae/api/v3/oauth/ExchangeToken`，保存同一机器、设备与 P-256 密钥；`GetUserInfo` 带 `ReqSource=IDE`、`IDEVersion` | [cli2api credential/client/device](https://github.com/caigee-cmd/cli2api/tree/5224c100c6412d08ce56895e68ddadd6d7979e5d/internal/providers/trae)；下方补充官方网页核对 |
+| Trae 国内授权 | PKCE `/authorization`，回调为 `http://127.0.0.1:1024/authorize`，读取 `authCodeInfo.AuthCode`，向 `api.trae.com.cn` 发 `POST /trae/api/v3/oauth/ExchangeToken`，保存同一机器、设备与 P-256 密钥（新登录默认生成 16 位十进制数字 `device_id`，也支持显式传入官方客户端 `did`）；`GetUserInfo` 带 `ReqSource=IDE`、`IDEVersion` | [cli2api credential/client/device](https://github.com/caigee-cmd/cli2api/tree/5224c100c6412d08ce56895e68ddadd6d7979e5d/internal/providers/trae) 与官方 `3.4.28` `out/main.js`（`OAuthMarscodeService`／`loginUrlBuilder`）；下方补充官方网页核对 |
 | Trae 刷新 | 有设备私钥时走 v3 `DeviceInfo`／`DeviceProof`，签名覆盖方法、路径、client ID、refresh token、Unix 秒、nonce；只有不带设备密钥的导入凭证才使用旧 cloudide 刷新形状，不在拒绝后切换接口 | 同上 `exchangeDeviceBound`、`deviceProofPayload`；旧凭证是否仍被接受未确认 |
-| Trae Code 目录／对话 | `POST /api/ide/v1/get_detail_param` 的 `chat_v3` 目录；`POST /api/agent/v3/llm_utils_chat`；工具 schema 为 JSON 字符串，历史调用使用 `function_call`；指定工具的 `tool_choice` 从 OpenAI 对象转换为工具名字符串，`none` 时移除工具定义与选择字段；解析 output、token_usage、done，并忽略合法字符串形式的 progress_notice | 同上 catalog/payload/sse。当前版本改按 2026-12-03 核对的官方稳定包产品 `3.4.28`、构建 `2.3.110868`、AI 扩展 API version code `20260212`；2026-11-17 真实请求确认 progress_notice 可为 JSON 字符串，旧解析器会报错；指定工具对象原样转发时三协议均被上游以 HTTP 400／4001 拒绝，工具名字符串转换依据固定参考源码。回归覆盖通知后继续输出、工具、用量与完成及禁用工具，仍拒绝坏 JSON／错误正文及缺少完成事件 |
+| Trae Code 目录／对话 | `POST /api/ide/v1/get_detail_param` 的 `chat_v3` 目录；`POST /api/agent/v3/llm_utils_chat`；工具 schema 为 JSON 字符串，历史调用使用 `function_call`；指定工具的 `tool_choice` 从 OpenAI 对象转换为工具名字符串，`none` 时移除工具定义与选择字段；解析 output、token_usage、done，并忽略合法字符串形式的 progress_notice | 同上 catalog/payload/sse。当前版本改按 2026-12-14 核对的官方稳定包产品 `3.4.36`、构建 `2.3.118016`、AI 扩展 API version code `20260212`（TTNet UA 维持 `5cd600d7 2026-09-15`）；2026-11-17 真实请求确认 progress_notice 可为 JSON 字符串，旧解析器会报错；指定工具对象原样转发时三协议均被上游以 HTTP 400／4001 拒绝，工具名字符串转换依据固定参考源码。回归覆盖通知后继续输出、工具、用量与完成及禁用工具，仍拒绝坏 JSON／错误正文及缺少完成事件 |
 | TraeWork 目录／对话 | `work.trae.cn/api/remote/v1/models` 只取 `solo_work_remote`；创建 `mode=work` 会话后 GET events；合并累计文本快照，不跨产品回落 | [Trae2api-cn remote client](https://github.com/autumnsentiment/Trae2api-cn/blob/5c87d6c309499974f5dc786ba2fe22d3c64db1cf/src/trae_remote_client.py)、[SSE 分析](https://github.com/autumnsentiment/Trae2api-cn/blob/5c87d6c309499974f5dc786ba2fe22d3c64db1cf/src/sse.py) |
 | TraeWork 会话创建（官方网页核对） | `initial_message.query` 是 JSON 序列化的 `[{"type":"text","data":{"content":"…"}}]`，不能发送普通文本；`custom_model` 将目录的 `name`／`config_name` 映射为 `model_name`／`config_name`，并带 `config_source`、`is_preset` 和 `use_remote_service` 等请求字段，不直接照搬目录展示对象。`__hit_shared_artifact_and_workroom`／`__hit_my_space` 在请求顶层；`common_params` 使用 `biz_session_id`、`solo_chat_mode` | 2026-11-16 读取[官方网页主脚本](https://lf-cdn.marscode.cn/obj/marscode-bucket-cn/goofy_deploy_edenx/ide/trae-web-mono/static/js/main.3b45430b.js)与[会话模块脚本](https://lf-cdn.marscode.cn/obj/marscode-bucket-cn/goofy_deploy_edenx/ide/trae-web-mono/static/js/1402.b3bc0495.js)，核对 `buildSendMessageRequest`、`createSessionAndSendMessage`、模型描述构造和公共参数。会话模块 SHA-256：`059fdb8c4681715276b9d60c1ca6dfb09110add8c74130fd5ad2ad391484bd63`。本地回归覆盖这些形状；后续真实测活与指定模型的三协议测试通过，此前 HTTP 500／`995000` 未再出现，范围见多平台验收记录 |
 | Qoder 设备授权／刷新 | 国内／国际 device selectAccounts、deviceToken poll、userinfo，404 作为等待状态；国内直接使用设备令牌及 deviceToken/refresh，国际使用 me/jobToken 及 jobToken/refresh；单独保存 token_kind | [Magpie Qoder 插件](https://github.com/magpie-community/plugins/tree/175dfd25552d769905bbfd57ecd57036eaa37910)；国内设备流程另核对下方官方 CLI。国内网页授权身份已通过真实目录、三协议、CLI 工具与设备刷新；国际版仍未真实验收 |
@@ -621,7 +658,8 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 | Qoder SSE 包络与完成标记 | 对话包络包含 `statusCodeValue` 与字符串 `body`；`body` 内的 `[DONE]` 是控制标记，不应按 JSON 正文解析。网关在业务状态成功且没有错误字段／事件时结束读取，仍要求有效的 `finish_reason`；错误状态、坏正文或提前断流继续报错 | 下方固定版本官方 CLI 的 `streamFrames` 源码显式检查 `statusCodeValue` 与 `body.trim() === "[DONE]"`。用户反馈「已有回复和用量，随后 body 报 invalid character 'D'」；本仓库用假上游包络重现并回归，后续真实三协议和 CLI 工具验收未再出现该错误。真实调用结论不替代原始上游流量抓包 |
 | Qoder 资源限制包络 | 官方响应可为 HTTP 200 的 SSE，外层 `statusCodeValue=403`，`body` 和 `message` 再包 JSON，内层为 `10605 / RESOURCE_LIMIT`，含排队和重试时间。网关只在明确业务码与 subCode 同时匹配时返回可重试的 503 和资源提示；其他 403 仍按原失败处理，不把原始 message 透传给客户端 | 2026-11-16 从 dev 服务容器取得指定模型的真实响应；旧版本号、RFC 日期及 WorkBuddy TLS 对照亦返回同一包络。假上游回归覆盖真实形状、无正文／完成事件和普通权限拒绝不误分类。此错误不等于指纹拒绝，也不能仅据它判断 credits 用完 |
 | Trae 国内账号额度 | `POST https://api.trae.cn/trae/api/v2/pay/web_user_ent_usage`，`Authorization: Cloud-IDE-JWT …`，JSON `{"require_usage":true}`；按 `is_credits_billing`／`is_dollar_usage_billing` 区分单位，保留汇总和包用量，不据此分摊单次价格 | 上述官方主脚本的 `fetchEntitlementUsage` 使用 `getAiPayHost()`；上述会话模块中的 `env.cn` 将 `WEBSITE_API_URL` 设为 `https://api.trae.cn`，国内构建使用该 host。2026-11-16 从服务容器真实读到 credits 计费和扣减方向；逐包与汇总增量未对齐，专用产品额度池与逐请求费率未确认。已接入账号池与积分构成页，按账号保存成功快照 |
-| Qoder 国内账号额度 | `GET https://gateway.qoder.com.cn/sash/api/v2/me/usage`，Bearer 设备令牌，`Cosy-ClientType: 10`、`User-Agent: Qoder`；检查 `displayMode`、`qoderUsage.userQuota` 及原始 `unit`，不领取签到或活动奖励 | 上述固定提交的 Magpie `fetchUsage` 提供查询形状；2026-11-16 在 `openapi.qoder.com.cn` 从服务容器真实返回 `unit=credits`，已用增加与剩余减少的增量一致；2026-12-03 按官方 CLI `1.1.104` 同步默认国内 OpenAPI 域名至 `gateway.qoder.com.cn`（无凭证路由已验证同一 Sash 鉴权响应，真实账号调用待复验）。此项未独立核对官方网页实现，其他订阅未验收；已接入账号池与积分构成页；国际版的后续接入与验收见下方专项 |
+| Trae 国内每日签到 | `POST https://api.trae.cn/trae/api/v2/ug/checkin_credits/status` 与 `POST .../claim`，复用主进程 `electron.net.fetch` 传输（`ProfileTraeAuth`），携带 `Authorization: Cloud-IDE-JWT …`、`Content-Type: application/json`、`x-device-id`（优先取显式配置的 `checkin_device_id`，其次十进制数字 `device_id`，存量 UUIDv4 账号按身份确定性派生固定 16 位十进制数字且不改动刷新密钥绑定的原 `device_id`）、`x-device-type: linux`、`x-os-version: Linux`、`x-app-version: 3.4.36`、`x-rust-request-timeout: 30000`，JSON `{"req_source":1}`；预检 `enable`、`checked_in` 与 `did_checked_in`（同设备每日限签 1 个号，已占或 `claim` 回 `9095` 时拦截报错），新领取成功后联动刷新官方额度快照并落盘 `last_checkin` | 2026-12-06 根据真实账号报错（#19：`work.trae.cn` 网页头 + `req_source=3` 稳定返回 `code=9004`，36 位 UUIDv4 `x-device-id` 返回 `code=9074`）回查官方网页与 `Trae CN 3.4.28`（`2.3.110868`）桌面包：网页脚本模块 `82850` 硬编码关闭网页签到；桌面端签到位于 `out/main.js` 的 `iCubeEntitlementManagement._requestCheckinCredits`（经 `iCubeBaseTTNetService` 调 `electron.net.fetch`），真实 `did` 由内置原生 `electron_browser_device_service` 注册并以 `iCubeAuthInfo://icube-dc:<did>` 键名明文保存在 `User/globalStorage/storage.json`。未向字节设备服务或 `ExchangeToken` 注册绑定的随机数字 ID 仍易触发 `9074`，面板支持重新网页授权或粘贴客户端 `storage.json` 绑定真实 `did`。2026-12-06 真实国内账号验收：不装本地客户端、留空 `did` 直接走网关网页授权（自动生成 16 位十进制 `device_id` 经 `ExchangeToken` 绑定）后点击签到，一次返回 `claimed`（含基础与额外 credits）并成功联动刷新官方额度快照；跨日多轮表现继续观察 |
+| Qoder 国内账号额度与活动边界 | `GET https://gateway.qoder.com.cn/sash/api/v2/me/usage`，Bearer 设备令牌，`Cosy-ClientType: 10`、`User-Agent: Qoder`；检查 `displayMode`、`qoderUsage.userQuota` 及原始 `unit`，不接入自动签到或活动领奖 | 上述固定提交的 Magpie `fetchUsage` 提供查询形状；2026-11-16 在 `openapi.qoder.com.cn` 从服务容器真实返回 `unit=credits`，已用增加与剩余减少的增量一致；2026-12-03 按官方 CLI `1.1.104` 同步默认国内 OpenAPI 域名至 `gateway.qoder.com.cn`（无凭证路由已验证同一 Sash 鉴权响应，真实账号调用待复验）。2026-12-03 核查确认官方 CLI `1.1.104` 仅含 `campaigns.list` 展示逻辑、无 `claim` 实现，官方自 2026-11-19 起已取消 Free 账号每日 100 Credits 投放，且 Sash `claim` 端点存在设备头形态拦截与 `BLOCKED` 信任分桶风控，故网关不接入 Qoder 自动签到；国际版额度见下方专项 |
 
 2026-11-16 根据授权失败反馈补充核对了两份官方静态代码：
 
@@ -689,8 +727,10 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 2026-12-03（台湾时间）跟进官方 [`@qoder-ai/qodercli@1.1.104`](https://www.npmjs.org/package/@qoder-ai/qodercli/v/1.1.104)（tarball SHA-256 `ac1ee483954cfb6660e3132f396a07774cb74d89d4620911ab6c1016ab94817e`）与 [`@qodercn-ai/qoderclicn@1.1.104`](https://www.npmjs.org/package/@qodercn-ai/qoderclicn/v/1.1.104)（`e3ad89c635c2b183e79267c971df1b71eb895fc0352395fe6e2b26d07cd4a233`）端点与区域头变更：
 
 - 官方移除了 `/api/v3/service/region/endpoints`、`/algo/api/v5/service/region/endpoints` 以及硬编码的 `api1/api2/api3.qoder.sh` 入口，国际生产默认推理、`fastInference` 与 `openapi` 统一改为 `https://api.qoder.sh`，中心服务保持 `https://center.qoder.sh`，默认均携带 `X-Qoder-Region: 2`（显式 `us/sg/jp` 区域也统一访问 `https://api.qoder.sh` 并以 `X-Qoder-Region: 1/2/3` 区分）；国内生产默认推理、中心服务与 `openapi` 统一改为 `https://gateway.qoder.com.cn`，默认不携带 `X-Qoder-Region`。
-- 国际中心端点发现改为 `GET https://center.qoder.sh/jarv/api/v1/endpoints/public/encoded`（不再使用匿名 `Date`/`Signature`/`Appcode`，携带 `X-Qoder-Region: 2`、`Cosy-Version: 1.1.104`、`Cosy-ClientType: 5`、`Cosy-MachineOS` 与 `Bun/1.4.4` UA）；有设备令牌与 UID 时先查 `GET /jarv/api/v1/endpoints/enterprise/encoded`（带 Bearer、`X-Gw-User-Id` 与机器身份），HTTP 401／403／404 时回落公共端点。响应经 `decrypt_server_response`（COSY 解码）后，`centerNodes`、`inferNodes`、`openapiNodes`、`fastMode` 均为 `{url, region, type}` 对象数组。
+- 国际中心端点发现改为 `GET https://center.qoder.sh/jarv/api/v1/endpoints/public/encoded`（不再使用匿名 `Date`/`Signature`/`Appcode`，携带 `X-Qoder-Region: 2`、`Cosy-Version: 1.1.112`、`Cosy-ClientType: 5`、`Cosy-MachineOS` 与 `Bun/1.4.4` UA，版本号随 `1.1.104` 迁移接入后跟进当前基准）；有设备令牌与 UID 时先查 `GET /jarv/api/v1/endpoints/enterprise/encoded`（带 Bearer、`X-Gw-User-Id` 与机器身份），HTTP 401／403／404 时回落公共端点。响应经 `decrypt_server_response`（COSY 解码）后，`centerNodes`、`inferNodes`、`openapiNodes`、`fastMode` 均为 `{url, region, type}` 对象数组。
 - 网关现按 `(origin, region)` 保存并去重候选节点，出站目录、推理、排队、PAT 状态及 OpenAPI 请求自动附带所选节点的 `X-Qoder-Region`（显式覆盖 `Base`／`OpenAPIBase` 时不注入默认区域头），并校验 `region` 头值与官方 `*.qoder.sh` HTTPS 域名。只读无凭证探测已确认公开 `public/encoded` 返回 COSY 编码对象列表且新默认域名路由可用（不保存备用 IP）；真实账号在新端点上的在线刷新与推理待后续运行环境复验（未确认）。
+
+2026-12-04 指纹监控仓库核对官方 [`@qodercn-ai/qoderclicn@1.1.106`](https://www.npmjs.com/package/@qodercn-ai/qoderclicn/v/1.1.106)（tarball SHA-256 `b1369b92ef6355d7ce33ff9225d5aaf75892004d77009e7e1dc1b6e1d3c5c71f`）与 [`@qoder-ai/qodercli@1.1.106`](https://www.npmjs.com/package/@qoder-ai/qodercli/v/1.1.106)（`871fb7b6f907dc41de5601f1ad290d18c671fad104ac5f9b709a89ab65c81746`）；2026-12-12 核对 `1.1.111`；2026-12-14 进一步核对 [`@qodercn-ai/qoderclicn@1.1.112`](https://www.npmjs.com/package/@qodercn-ai/qoderclicn/v/1.1.112)（tarball SHA-256 `ebcf46925202ad9bacb7942f2e0e11adee92781a486df0e5ac3587ad613e3a72`）与 [`@qoder-ai/qodercli@1.1.112`](https://www.npmjs.com/package/@qoder-ai/qodercli/v/1.1.112)（`5d6a436057e4d2162def4b75036e8f73d644d89eb6ef55979b3d647db93ca550`）：相对 `1.1.111` 请求指纹零变化（`1.1.111` 起仅在付费模型确认流程新增 `Cosy-Paid-Confirmed` 请求头，网关暂未发送，按需付费确认行为未确认），基础请求路径、`Bun/1.4.4` 运行时 UA 与 Linux x64／ARM64 UMID helper ELF SHA-256 均未变，网关同步 `Cosy-Version`、OpenAPI UA（`qoder/1.1.112`）与 UMID 固定包版本。
 
 ### 分平台传输与身份基准
 
@@ -698,9 +738,9 @@ HTTPDNS 用腾讯云的服务，照官方的做法：
 
 | 请求链路 | 官方来源与采样方式 | UA、版本与设备字段 | 传输基准 |
 |---|---|---|---|
-| WorkBuddy 国内／国际 | 上述官方安装包元数据；同版 Electron 37.10.3 的 Node 回环 `fetch` | 国内 `5.11.3`／CLI `2.176.0`，国际 `5.11.7`／CLI `2.176.0`；继续使用原有持久化设备身份 | Node 22.21.1／BoringSSL，ALPN `http/1.1`；JA3 MD5 `1a3153f314dc13e133dc71d113a81b16`，JA4 `t13d1812h1_5d04281c6031_ef7df7f74e48` |
-| Qoder 国内／国际 | 2026-12-03 核对 [`@qodercn-ai/qoderclicn@1.1.104`](https://www.npmjs.com/package/@qodercn-ai/qoderclicn/v/1.1.104)（tarball SHA-256 `e3ad89c6...`）、[`@qoder-ai/qodercli@1.1.104`](https://www.npmjs.com/package/@qoder-ai/qodercli/v/1.1.104)（`ac1ee483...`）及官方原生清单（`Bun/1.4.4`），确认 6 份内嵌 WASM（含 `qoder_auth_wasm`）、COSY 签名算法与双架构 UMID ELF 摘要均与 `1.1.89`／`1.1.96` 完全一致；传输采样沿用 1.1.89 [国内固定版本清单](https://static.qoder.com.cn/qoder-cli-cn/channels/1.1.89/manifest.json)与[国际固定版本清单](https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/channels/1.1.89/manifest.json) Linux x64 原生包隔离回环样本 | 运行时 Bun `1.4.4`；COSY 网关 `Bun/1.4.4`，OpenAPI `qoder/1.1.104`；`Cosy-Version: 1.1.104`、clienttype `5`、默认 machineos `x86_64_linux`，国际默认与发现节点附带 `X-Qoder-Region`；保留账号原 MachineID／MachineToken，支持导入原 MachineCode／MachineType／MachineOS／MachineHostname。目录压缩 `identity`，推理与 OpenAPI `gzip, deflate, br, zstd` | 两版原生推理样本一致；ALPN `http/1.1`；JA3 MD5 `1523504b38f0fae0d881d4b6554aac1b`，JA4 `t13d1713h1_5b57614c22b0_6a3d802a7139`（1.1.89 原生样本，`Bun/1.4.4` TLS 指纹未另行重采）；HTTP/1.1 应用头大小写、字典序及 Bun 尾部头序已校准。原 npm/Node 24 样本保留作历史参考，不再作为运行中的 Qoder 基准 |
-| Trae Code 国内 | 2026-12-03 核对[官方稳定清单](https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest)与[Linux x64 3.4.28 包](https://lf-cdn.trae.ai/obj/trae-ai-us/pkg/app/releases/stable/2.3.110868/linux/TRAE_CN-linux-x64.tar.gz)（SHA-256 `7a365027...`），确认根目录 `libsscronet.so` TTNet UA、`Electron/39.2.7`、`Chrome/142.0.7444.235` 与 AI 扩展 `versionCode: 20260212` 均未变；传输回环采样沿用 `3.4.20`（`2.3.103559`）包内 `@aha-kit/net`、原生 binding 和 `libsscronet.so` 样本 | `TraeClient/TTNet Cronet/TTNetVersion:a61b3479 2026-08-04 QuicVersion:40cc763c 2025-07-01`；产品 `3.4.28`、包 `2.3.110868`、AI 扩展 API version code `20260212`；设备类型 Linux，取不到硬件信息时发空串；不再固定写 Windows 品牌。原 MachineID、DeviceID、client ID、公私钥均保留 | ALPN `h2,http/1.1`；JA3 MD5 `cd08e31494f9531f560d64c695473da9`，JA4 `t13d1516h2_8daaf6152771_e5627efa2ab1`（3.4.20 回环样本，3.4.28 根目录 `libsscronet.so` TTNet 版本串未变）；HTTP/2 SETTINGS、窗口、优先级、应用头顺序、正文分帧以及 HTTP/1.1 回退已采样并校准，详见下文 |
+| WorkBuddy 国内／国际 | 上述官方安装包元数据；同版 Electron 37.10.3 的 Node 回环 `fetch`（国内 `5.13.1` 全包解包与国际 `5.12.4` `Info.plist` 均已核验 Electron 仍为 `37.10.3`；国际 `5.12.5` 仅抽核 `product.json` 与 `app.asar` 签到实现） | 国内 `5.13.1`／CLI `2.185.0`，国际 `5.12.5`／CLI `2.181.0`；OpenAI SDK `7.39.0`；继续使用原有持久化设备身份 | Node 22.21.1／BoringSSL，ALPN `http/1.1`；JA3 MD5 `1a3153f314dc13e133dc71d113a81b16`，JA4 `t13d1812h1_5d04281c6031_ef7df7f74e48` |
+| Qoder 国内／国际 | 2026-12-14 核对 [`@qodercn-ai/qoderclicn@1.1.112`](https://www.npmjs.com/package/@qodercn-ai/qoderclicn/v/1.1.112)（tarball SHA-256 `ebcf4692...`）、[`@qoder-ai/qodercli@1.1.112`](https://www.npmjs.com/package/@qoder-ai/qodercli/v/1.1.112)（`5d6a4360...`）及官方原生清单（`Bun/1.4.4`），确认基础请求指纹未变，COSY 签名算法与双架构 UMID ELF 摘要均与 `1.1.89`／`1.1.96`／`1.1.104`／`1.1.106`／`1.1.111` 完全一致（6 份内嵌 WASM 沿用 `1.1.104` 实包核对，未对 `1.1.112` 单独重抽）；传输采样沿用 1.1.89 [国内固定版本清单](https://static.qoder.com.cn/qoder-cli-cn/channels/1.1.89/manifest.json)与[国际固定版本清单](https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/channels/1.1.89/manifest.json) Linux x64 原生包隔离回环样本 | 运行时 Bun `1.4.4`；COSY 网关 `Bun/1.4.4`，OpenAPI `qoder/1.1.112`；`Cosy-Version: 1.1.112`、clienttype `5`、默认 machineos `x86_64_linux`，国际默认与发现节点附带 `X-Qoder-Region`；保留账号原 MachineID／MachineToken，支持导入原 MachineCode／MachineType／MachineOS／MachineHostname。目录压缩 `identity`，推理与 OpenAPI `gzip, deflate, br, zstd` | 两版原生推理样本一致；ALPN `http/1.1`；JA3 MD5 `1523504b38f0fae0d881d4b6554aac1b`，JA4 `t13d1713h1_5b57614c22b0_6a3d802a7139`（1.1.89 原生样本，`Bun/1.4.4` TLS 指纹未另行重采）；HTTP/1.1 应用头大小写、字典序及 Bun 尾部头序已校准。原 npm/Node 24 样本保留作历史参考，不再作为运行中的 Qoder 基准 |
+| Trae Code 国内 | 2026-12-14 核对[官方稳定清单](https://api.trae.cn/icube/api/v1/native/version/trae/cn/latest)与[Linux x64 3.4.36 包](https://lf-cdn.trae.ai/obj/trae-ai-us/pkg/app/releases/stable/2.3.118016/linux/TRAE_CN-linux-x64.tar.gz)（SHA-256 `3a272b67...`），确认根目录 `libsscronet.so` TTNet UA 维持 `5cd600d7 2026-09-15`，`Electron/39.2.7`、`Chrome/142.0.7444.235` 与 AI 扩展 `versionCode: 20260212` 均未变；传输回环采样沿用 `3.4.20`（`2.3.103559`）包内 `@aha-kit/net`、原生 binding 和 `libsscronet.so` 样本 | `TraeClient/TTNet Cronet/TTNetVersion:5cd600d7 2026-09-15 QuicVersion:40cc763c 2025-07-01`；产品 `3.4.36`、包 `2.3.118016`、AI 扩展 API version code `20260212`；设备类型 Linux，取不到硬件信息时发空串；不再固定写 Windows 品牌。原 MachineID、DeviceID、client ID、公私钥均保留 | ALPN `h2,http/1.1`；JA3 MD5 `cd08e31494f9531f560d64c695473da9`，JA4 `t13d1516h2_8daaf6152771_e5627efa2ab1`（3.4.20 回环样本；3.4.35／3.4.36 `libsscronet.so` TTNet `5cd600d7` 的 TLS ClientHello、HTTP/2 帧序与 `x-tt-trace-id` 编码尚未重采复核，未确认）；HTTP/2 SETTINGS、窗口、优先级、应用头顺序、正文分帧以及 HTTP/1.1 回退已采样并校准，详见下文 |
 | Trae 国内授权／刷新／用户信息 | 同一包 `main.js` 的 `Qg.request` 使用 `electron.net.fetch`；官方 Electron 39.2.7、原包 name/version 的最小启动应用向回环 TLS 服务发相同网络调用 | `TraeCN/1.107.1 Chrome/142.0.7444.235 Electron/39.2.7` 的 Linux UA；`Sec-Fetch-Site: none`、mode `no-cors`、dest `empty`、语言 `en-US`、Priority `u=4, i`；JSON 与 `x-cloudide-token` 按官方调用设置 | JA4 `t13d1516h2_8daaf6152771_d8a2da3f94cd`；ALPN h2/h1；HTTP/2 参数见下文。这是运行时与调用形状的回环样本，不是已登录官方 UI 的线上完整抓包 |
 | TraeWork 国内网页 | 隔离 Chrome 156.0.8078.79 实际访问 [work.trae.cn](https://work.trae.cn/) 的 NetLog；取首次、不带 PSK 的 ClientHello，并核对网页 API 请求与 h2 帧 | 实际样本为 Linux `HeadlessChrome/156.0.0.0`，client hints 同 Chromium 156，语言 `zh-CN`、timezone `Asia/Taipei`、Priority `u=1, i`；不混入 IDE 的 MachineID 头；JSON 仅在有请求体时加，Origin 仅随创建会话 POST 发送 | JA4 `t13d1517h2_8daaf6152771_cb7bf5808d99`；ALPN h2/h1；Chrome 扩展顺序逐连接随机，JA3 不固定 |
 
@@ -1397,5 +1437,37 @@ Qoder 国内／国际的 `qoderUsage.userQuota` 的 total、used、remaining 和
 - 2026-11-18 23:07（台湾时间）核对[官网个人用量管理](https://www.trae.cn/dashboard#usage)当时加载的官方 `dashboard/page.6e98c37aaa.js`。积分明细通过 `POST https://api.trae.cn/trae/api/v1/pay/query_user_usage_group_by_session` 获取，授权使用 `Cloud-IDE-JWT`，积分筛选为 `usage_type: [7]`，时间和页码由页面传入。实际 dev 容器从官方取得 11 月 17 日至 18 日的数据，分页完整，分别按旧 Code 会话 ID 和旧 Work 用户消息 ID 命中。已观察的账单行、`usage_group_details` 与可解析的 `extra_info` 中都没有可绑定到单次生成的请求或消息标识。官网能回查会话积分，单次 Code 扣费继续记未知。页面入口见[官方订阅管理](https://docs.trae.cn/ide_subscription-management)。
 - 2026-11-19（台湾时间）核对企业版用量 OpenAPI。按会话查询需要 `statistics:read`，按会话返回 `total_cost` 和聚合后的 `model_call_count`。官方响应示例的一条明细包含两次模型调用，顶层 `request_id` 标识这次用量查询。个人版 Code 路径的单次扣费仍缺可用的关联字段。[企业版会话用量接口](https://docs.trae.cn/enterprise_query-usage-details-by-session-id?lang=zh)
 - Work 网页的 `getSettlementDelay` 为新消息安排两秒等待，历史消息可立即查。网关在流结束或中断时立即查询，第一次为空或为零时于查询开始两秒后补查一次，共用三秒期限。流中的 `usage.credit` 不作为费用来源，Token 用量照常处理。到期尚未结算时记未知，真实额度池隔离与逐包差额仍未确认。
+
+### 模型套餐权限与推理错误码（2026-12-07）
+
+2026-12-07（台湾时间）核对官方静态前端／CLI 产物，确认模型目录与套餐权限错误码边界：
+
+- **上游目录不含会员等级字段**：Trae Work 网页 `work-1402.b3bc0495.js`／`work-main.3b45430b.js`（`solo_work_remote` 模型配置对象仅含 `name`、`display_name`、`config_source`、`is_preset`、`multimodal`、`features` 等描述项）与 `@qodercn-ai/qoderclicn@1.1.104`（`bundle/qoderclicn.js` 中 `/algo/api/v2/model/list` 仅按 `enable` 布尔／数值筛选可用模型）均未在模型目录响应中下发按套餐／会员等级区分的机器可读权限字段。因此不能在网关写死静态等级黑名单，否则会误杀限免、试用包或上游动态调配。
+- **Qoder 明确模型无权与配额错误码**：`bundle/qoderclicn.js` 明确区分两类推理错误：
+  - 模型无权／不可用：`subCode === "MODEL_PAID_CONFIRM_REQUIRED"`（顶层或嵌在 `details[]`／`errors[]` 内）表示当前套餐无权调用该付费模型；`code` 为 `10404`（`modelNotAvailable`）或 `100403`（`customModelNotAvailable`）表示模型对该账号不可用。网关在首包前收到此类明确信号时，将对应完整模型名记入该账号的 `auto_blocked_models`、不把整号送进冷却并当场换号；单号测活通过或手动移除后解除。普通 `403`／`FORBIDDEN` 不归入此类，仍按 `502` 不重试处理且不向客户端透传原始 `message`。
+  - 配额与频控耗尽：业务码 `110`、`112`、`113`、`114`、`115`、`116`、`117`、`118`、`119`、`122` 在官方 CLI（`tRc`／`usageLimitExceeded`）中统一归为额度／次数耗尽，网关映射为 `429` 可重试错误，将账号冷却 30 秒并换号，不写入 `auto_blocked_models`。
+- **Trae 聊天套餐限制业务码**：Trae 网页静态包仅包含通用异常兜底展示，真实免费号调用高阶模型时上游返回的具体业务码（是否使用特定 `code`）尚未在真实账号上抓包实测（**未确认**）；网关当前仅对明确的 `11158`／`not allowed for user type` 等已知确定性信号自动记入 `auto_blocked_models`，对未确认的通用 4xx／5xx 不猜测自动拉黑，交由账号／分组／渠道级 `blocked_models` 规则治理。
+
+### 商汤小浣熊桌面端 1.3.2 与 Android 1.1.4（2026-12-14）
+
+2026-12-14 解包官方 Linux 桌面端 `商汤小浣熊-1.3.2-amd64.deb`（Electron `41.0.1` / Node `24.14.0` + 内置 `box-agent-acp v1.0.8`，Python `3.12.16` / `OpenSSL 1.1.1k FIPS` / `httpx 0.29.0` / `openai 2.8.0`）与官方 Android 安装包 `商汤小浣熊-1.1.4.apk`（Capacitor WebView，`com.xiaohuanxiong.office`），实采双运行时 ClientHello 与真实 HTTP/1.1 线序，并完成 13 项真实端点连通验证（`xiaohuanxiong.com:443` 仅协商 `TLSv1.3` / `TLS_AES_256_GCM_SHA384` / `ALPN: http/1.1`，不提供 `h2`）：
+
+- **双运行时 TLS 与 HTTP/1.1 线序指纹**：
+  - `ProfileRaccoonAgent`（推理链路，`POST /api/web/llm/v2/chat/completions`）：基于真实运行官方 `box-agent-acp` 采集的 ClientHello（`internal/upstream/clienthello/raccoon-boxagent-openssl111k.bin`，517 字节，JA3 `657a105ca838d7171613c035060a5fed`，JA4 `t13d3112h1_e8f1e7e78f70_24695f2957a7`，ALPN `["http/1.1"]`），精确保持 `httpx 0.29.0` + `openai 2.8.0` 线序与原始大小写：`Accept-Encoding: gzip, deflate`、`Connection: keep-alive`、`Accept: application/json`、`Content-Type: application/json`、`User-Agent: AsyncOpenAI/Python 2.8.0`、Title-Case `X-Stainless-*`、`Authorization`、`X-Stainless-Async: async:asyncio`、`X-RACCOON-Session-ID: acp-v1-<base64(uuid)>`、`X-RACCOON-Turn-ID`、`X-RACCOON-Title: Box-Agent`、小写 `x-client-name`／`x-client-platform`／`x-client-version`／`x-client-os-version`／`x-client-channel`、`X-Stainless-Raw-Response: true`、小写 `x-stainless-retry-count: 0`、`x-stainless-read-timeout: 1200.0`。
+  - `ProfileRaccoonDesktop`（控制面：认证、刷新、用户信息、可信设备绑定／心跳、目录、余额与积分奖励）：基于官方 Electron `41.0.1` / Node `24.14.0` undici `fetch` 采集的 ClientHello（`internal/upstream/clienthello/raccoon-electron41-node24.bin`，517 字节，JA3 `1a3153f314dc13e133dc71d113a81b16`，JA4 `t13d1812h1_5d04281c6031_ef7df7f74e48`，ALPN `["http/1.1"]`），发送 `connection: keep-alive`、`accept: */*`、`accept-language: *`、`sec-fetch-mode: cors`、`User-Agent: node`、`Accept-Encoding: br, gzip, deflate`（后两项受 `req/v3` 规范化写头限制保持 Title-Case）；其中移动端领分请求按官方 Android `1.1.4` Capacitor WebView 构造 `X-Client-Platform: app-android`、`X-Client-Version: v1.1.4`、`X-Client-Device-ID: <独立 install UUID>`、`X-Requested-With: com.xiaohuanxiong.office`、`Origin: https://localhost` 等 HTTP 头并复用 `ProfileRaccoonDesktop` 传输层（原生 Android WebView TLS ClientHello 与 HTTP/1.1 头序 **未确认**），不改动已绑定的桌面端可信设备。
+- **已实测对齐的官方接口**：
+  - 浏览器 Loopback 授权（`https://xiaohuanxiong.com/authorize?login_source=desktop&appname=商汤小浣熊&desktop_callback=loopback&redirect=http://127.0.0.1:<端口>/auth/callback&state=...` → `POST /api/web/auth/v1/login_with_authorization_code`）、用户信息（`GET /api/web/auth/v1/user_info`）、刷新令牌（`POST /api/web/auth/v1/refresh`）；
+  - 可信设备生命周期：登录后先调用 `POST /api/web/auth/v1/devices_current_bind`（携带稳定 UUIDv4 `client_device_id`、`client_platform: desktop-<os>` 如 `desktop-linux`、`application: "desktop"` 等；推理侧 `box-agent-acp` 则发送带架构的 `x-client-platform: desktop-<os>-<arch>`）完成绑定并持久化 `trusted_device_id`，随后按官方节奏调用 `POST /api/web/auth/v1/devices_current_heartbeat` 更新设备心跳（网关已接入 `22:00` 保活窗口）；重新授权或重导入时保留该账号原有稳定设备身份；
+  - 积分奖励：登录成功后自动调用一次幂等接口 `POST /api/web/desktop/v1/login/points/grant`（`desktop_login`，首次可领 `+3000` 积分，无验证码，失败不阻断账号保存）；移动端奖励 `POST /api/web/mobile/v1/login/points/grant`（`mobile_login`，首次可领 `+3000` 积分，无验证码）仅作为面板手动按钮暴露，且独立于桌面端可信设备绑定；
+  - 模型目录与余额：`GET /api/web/llm/v2/model_catalog` 读取 `categories[type=chat].models`，保留全部模型（包括 3 个 `visible: false` 的默认／内部模型与 8 个 `visible: true` 模型）；`GET /api/web/points/v1/balance` 返回 `available_points`（可用总积分）以及 `daily_points`、`monthly_points`、`reward_points`、`topup_points`、`enterprise_topup_points` 分项（单位 `points`）；
+  - 推理、工具与思考：`POST /api/web/llm/v2/chat/completions` 为标准 OpenAI SSE，支持 `reasoning_content`、`tool_calls`、尾帧 `usage` 与 `data: [DONE]`；`raccoon_thinking_level` 按官方 `raccoon-thinking.js` 规范归一化（支持 `off`、`level_1`–`level_5`，读取目录中 `params.raccoon_thinking.managed`/`supported`/`can_disable`/`display_levels[].value` 并按升序向上对齐；模型不支持或入参非法时剥离思考字段）；过滤仅含空串或 `provider_specific_fields`／`content_filters` 的上游噪声帧；HTTP `429`、HTTP 200 JSON 或 SSE 业务码 `200109` 映射为限流重试并冷却；
+  - 账单归属实测：通过 `GET /api/web/points/v2/bills` 核实，网关发出的推理请求在官方账单中记为 `biz_type: "desktop"`、`client_type: "desktop"`、`consume_product_code: "work"`、`biz_id: "<X-RACCOON-Session-ID>:<X-RACCOON-Turn-ID>"`、`event_name: "任务消耗 · Box-Agent"`，与官方桌面端一致。
+- **未确认边界与明确不接入项**：
+  - 令牌临近过期时的 `refresh_token` 轮换行为（本次仅在登录后 1 分钟内实测 `/refresh` 返回 HTTP 200 及相同令牌对，临近过期是否轮换 **未确认**）；
+  - 微信扫码登录（`https://xiaohuanxiong.com/login/mp?code=<ts><hex>&appname=小浣熊官网` + `POST /api/web/auth/v1/login_with_qrcode_code`）已按官网静态脚本实现并完成离线单测，真实微信扫码端到端 **未确认**；
+  - 官网任务页存在 `risk_revoked` 风险状态枚举，使用独立 Android `X-Client-Device-ID` 手动领取 `mobile_login` 是否存在延迟风控回扣 **未确认**，因此不纳入登录自动流程或定时任务，仅保留用户主动点击按钮；
+  - 企业 IAM 令牌（官方 `iamToken.js` 依据 JWT `iss` 尾缀 `/iam` 判定，网关另防卫性兼容 `iam_` 前缀）与 `X-Org-Code` 的企业组织配额隔离 **未确认**（网关识别为 IAM 令牌后不尝试自动刷新、不写入 `.refresh-` 保护标记，直接提示重新登录）；
+  - 单次推理消耗的精确积分未随 SSE 下发（官方账单异步结算），网关单次请求费用继续记未知（**未确认**）；
+  - 每日签到（`daily-claim`）与手机号短信登录均受阿里云验证码（Aliyun CAPTCHA）保护，网关不绕过、不自动执行。
 
 真实原始样本及消息归属校验保存在仓库外的私有验收材料中，文档不包含账号身份、令牌或实际额度数字。

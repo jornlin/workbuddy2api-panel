@@ -58,59 +58,79 @@ type Credential struct {
 	MachineHostname string `json:"machine_hostname,omitempty"`
 	MachineLocal    bool   `json:"machine_local,omitempty"`
 	UserType        string `json:"user_type,omitempty"`
+	OrgCode         string `json:"org_code,omitempty"`
+	OSVersion       string `json:"os_version,omitempty"`
+	TrustedDeviceID string `json:"trusted_device_id,omitempty"`
+}
+
+// AutoBlockedModel 上游明确返回套餐/账号等级无权使用该模型时自动记录的屏蔽项。
+type AutoBlockedModel struct {
+	Model  string    `json:"model"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 type Account struct {
 	// 两个 Trae 通道导出相同凭证。用摘要识别同一份备份，继续使用账号已保存的令牌。
-	ImportDigest  string          `json:"import_digest,omitempty"`
-	BindingEpoch  string          `json:"binding_epoch,omitempty"` // 删除后重新导入同一身份时，旧绑定失效。
-	Paused        bool            `json:"paused,omitempty"`
-	BlockedModels []string        `json:"blocked_models,omitempty"`
-	LivenessModel string          `json:"liveness_model,omitempty"`
-	ProxyID       string          `json:"proxy_id,omitempty"`
-	ID            string          `json:"account_id"`
-	Targets       []string        `json:"targets"`
-	Name          string          `json:"name"`
-	Groups        []string        `json:"groups,omitempty"`
-	Priority      int             `json:"priority"`
-	Disabled      bool            `json:"disabled"`
-	Credential    Credential      `json:"credential"`
-	LastLiveness  *LivenessResult `json:"last_liveness,omitempty"`
-	Quota         *QuotaSnapshot  `json:"quota,omitempty"`
+	ImportDigest      string               `json:"import_digest,omitempty"`
+	BindingEpoch      string               `json:"binding_epoch,omitempty"` // 删除后重新导入同一身份时，旧绑定失效。
+	Paused            bool                 `json:"paused,omitempty"`
+	BlockedModels     []string             `json:"blocked_models,omitempty"`
+	AutoBlockedModels []AutoBlockedModel   `json:"auto_blocked_models,omitempty"`
+	LivenessModel     string               `json:"liveness_model,omitempty"`
+	CheckinDeviceID   string               `json:"checkin_device_id,omitempty"`
+	ProxyID           string               `json:"proxy_id,omitempty"`
+	ID                string               `json:"account_id"`
+	Targets           []string             `json:"targets"`
+	Name              string               `json:"name"`
+	Groups            []string             `json:"groups,omitempty"`
+	Priority          int                  `json:"priority"`
+	Disabled          bool                 `json:"disabled"`
+	Credential        Credential           `json:"credential"`
+	LastLiveness      *LivenessResult      `json:"last_liveness,omitempty"`
+	LastCheckin       *CheckinStatus       `json:"last_checkin,omitempty"`
+	Quota             *QuotaSnapshot       `json:"quota,omitempty"`
+	MobileReward      *RaccoonRewardStatus `json:"mobile_reward,omitempty"`
 }
 
 type AccountView struct {
-	ManualDisabled bool            `json:"manual_disabled"`
-	Paused         bool            `json:"paused"`
-	BlockedModels  []string        `json:"blocked_models,omitempty"`
-	LivenessModel  string          `json:"liveness_model,omitempty"`
-	ProxyID        string          `json:"proxy_id,omitempty"`
-	ID             string          `json:"account_id"`
-	Targets        []string        `json:"targets"`
-	Name           string          `json:"name"`
-	Groups         []string        `json:"groups"`
-	Priority       int             `json:"priority"`
-	Disabled       bool            `json:"disabled"`
-	InFlight       int             `json:"in_flight"`
-	CoolUntil      time.Time       `json:"cool_until,omitzero"`
-	Error          string          `json:"error,omitempty"`
-	Models         []Model         `json:"models"`
-	Validated      bool            `json:"validated"`
-	LastLiveness   *LivenessResult `json:"last_liveness,omitempty"`
-	Quota          *QuotaStatus    `json:"quota,omitempty"`
+	ManualDisabled    bool                 `json:"manual_disabled"`
+	Paused            bool                 `json:"paused"`
+	BlockedModels     []string             `json:"blocked_models,omitempty"`
+	AutoBlockedModels []AutoBlockedModel   `json:"auto_blocked_models,omitempty"`
+	LivenessModel     string               `json:"liveness_model,omitempty"`
+	CheckinDeviceID   string               `json:"checkin_device_id,omitempty"`
+	ProxyID           string               `json:"proxy_id,omitempty"`
+	ID                string               `json:"account_id"`
+	Targets           []string             `json:"targets"`
+	Name              string               `json:"name"`
+	Groups            []string             `json:"groups"`
+	Priority          int                  `json:"priority"`
+	Disabled          bool                 `json:"disabled"`
+	InFlight          int                  `json:"in_flight"`
+	CoolUntil         time.Time            `json:"cool_until,omitzero"`
+	Error             string               `json:"error,omitempty"`
+	Models            []Model              `json:"models"`
+	Validated         bool                 `json:"validated"`
+	LastLiveness      *LivenessResult      `json:"last_liveness,omitempty"`
+	LastCheckin       *CheckinStatus       `json:"last_checkin,omitempty"`
+	Quota             *QuotaStatus         `json:"quota,omitempty"`
+	MobileReward      *RaccoonRewardStatus `json:"mobile_reward,omitempty"`
 }
 
 type AccountInput struct {
-	Paused        bool       `json:"paused,omitempty"`
-	BlockedModels []string   `json:"blocked_models,omitempty"`
-	LivenessModel string     `json:"liveness_model,omitempty"`
-	ProxyID       string     `json:"proxy_id,omitempty"`
-	Target        string     `json:"target"`
-	Name          string     `json:"name"`
-	Groups        []string   `json:"groups"`
-	Priority      int        `json:"priority"`
-	Disabled      bool       `json:"disabled"`
-	Credential    Credential `json:"credential"`
+	Paused            bool               `json:"paused,omitempty"`
+	BlockedModels     []string           `json:"blocked_models,omitempty"`
+	AutoBlockedModels []AutoBlockedModel `json:"auto_blocked_models,omitempty"`
+	LivenessModel     string             `json:"liveness_model,omitempty"`
+	CheckinDeviceID   string             `json:"checkin_device_id,omitempty"`
+	ProxyID           string             `json:"proxy_id,omitempty"`
+	Target            string             `json:"target"`
+	Name              string             `json:"name"`
+	Groups            []string           `json:"groups"`
+	Priority          int                `json:"priority"`
+	Disabled          bool               `json:"disabled"`
+	Credential        Credential         `json:"credential"`
 }
 
 type Usage struct {
@@ -136,18 +156,26 @@ type state struct {
 }
 
 type runtime struct {
-	refresh        sync.Mutex
-	importing      bool
-	blocked        bool
-	inFlight       int
-	coolUntil      time.Time
-	lastUsed       time.Time
-	catalogs       map[string]modelCatalog
-	catalogRequest uint64
-	catalogFlights map[string][]*catalogFlight
-	lastError      string
-	quotaFlight    *quotaFlight
-	quotaStatus    *QuotaStatus
+	refresh            sync.Mutex
+	importing          bool
+	blocked            bool
+	inFlight           int
+	coolUntil          time.Time
+	lastUsed           time.Time
+	catalogs           map[string]modelCatalog
+	catalogRequest     uint64
+	catalogFlights     map[string][]*catalogFlight
+	lastError          string
+	quotaFlight        *quotaFlight
+	quotaStatus        *QuotaStatus
+	checkinFlight      *checkinFlight
+	mobileRewardFlight *mobileRewardFlight
+}
+
+type mobileRewardFlight struct {
+	done   chan struct{}
+	status RaccoonRewardStatus
+	err    error
 }
 
 // quotaFlight 合并同账号并发额度查询；发起者取消时由仍在等待的调用者接手，不污染缓存。
@@ -183,22 +211,27 @@ type Adapter interface {
 }
 
 type Manager struct {
-	activity       activityLedger
-	waiters        int
-	waitersByKey   map[string]int
-	mu             sync.Mutex
-	importing      sync.Mutex
-	path           string
-	data           state
-	running        map[string]*runtime
-	adapters       map[string]Adapter
-	changed        chan struct{}
-	logins         map[string]*Login
-	callbackServer *http.Server
-	callbackStop   chan struct{}
-	proxies        *proxies.Registry
-	usage          *usage.Recorder
-	qoderMachine   *qoderMachine
+	activity              activityLedger
+	waiters               int
+	waitersByKey          map[string]int
+	mu                    sync.Mutex
+	importing             sync.Mutex
+	path                  string
+	data                  state
+	running               map[string]*runtime
+	adapters              map[string]Adapter
+	changed               chan struct{}
+	logins                map[string]*Login
+	callbackServer        *http.Server
+	callbackStop          chan struct{}
+	raccoonCallbackServer *http.Server
+	raccoonCallbackAddr   string
+	raccoonCallbackStop   chan struct{}
+	proxies               *proxies.Registry
+	usage                 *usage.Recorder
+	modelBlocked          func(target, model string, groups []string) bool
+	checkinPace           func(ctx context.Context, fallback time.Duration) bool
+	qoderMachine          *qoderMachine
 }
 
 func Open(path string, client *http.Client) (*Manager, error) {
@@ -209,6 +242,7 @@ func Open(path string, client *http.Client) (*Manager, error) {
 	m.adapters["traework"] = &Trae{HTTP: upstream.HTTPClientForProfile(client, upstream.ProfileTraeWork)}
 	m.adapters["traecode"] = &Trae{HTTP: upstream.HTTPClientForProfile(client, upstream.ProfileTraeCode)}
 	m.adapters["qoder"] = &Qoder{HTTP: upstream.HTTPClientForProfile(client, upstream.ProfileQoder)}
+	m.adapters["raccoon"] = &Raccoon{HTTP: upstream.HTTPClientForProfile(client, upstream.ProfileRaccoonAgent)}
 	if path != "" {
 		raw, err := os.ReadFile(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -239,6 +273,9 @@ func Open(path string, client *http.Client) (*Manager, error) {
 					lv := *a.LastLiveness
 					lv.Credit = usage.NormalizeCredit(lv.Credit)
 					m.data.Accounts[i].LastLiveness = &lv
+				}
+				if a.LastCheckin != nil {
+					m.data.Accounts[i].LastCheckin = normalizeCheckinStatus(a.LastCheckin)
 				}
 			}
 		}
@@ -342,7 +379,17 @@ func (m *Manager) List() []AccountView {
 				models = append(models, md)
 			}
 		}
-		out = append(out, AccountView{ID: a.ID, ManualDisabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), LivenessModel: a.LivenessModel, ProxyID: a.ProxyID, Targets: slices.Clone(a.Targets), Name: a.Name, Groups: append([]string{}, a.Groups...), Priority: a.Priority, Disabled: a.Disabled || rt.blocked, InFlight: rt.inFlight, CoolUntil: rt.coolUntil, Error: rt.lastError, Models: models, LastLiveness: a.LastLiveness, Quota: quotaStatus(a, rt)})
+		var lastCheckin *CheckinStatus
+		if a.LastCheckin != nil {
+			copied := cloneCheckinStatus(*a.LastCheckin)
+			lastCheckin = &copied
+		}
+		var mobileReward *RaccoonRewardStatus
+		if a.MobileReward != nil {
+			copied := *a.MobileReward
+			mobileReward = &copied
+		}
+		out = append(out, AccountView{ID: a.ID, ManualDisabled: a.Disabled, Paused: a.Paused, BlockedModels: slices.Clone(a.BlockedModels), AutoBlockedModels: slices.Clone(a.AutoBlockedModels), LivenessModel: a.LivenessModel, CheckinDeviceID: a.CheckinDeviceID, ProxyID: a.ProxyID, Targets: slices.Clone(a.Targets), Name: a.Name, Groups: append([]string{}, a.Groups...), Priority: a.Priority, Disabled: a.Disabled || rt.blocked, InFlight: rt.inFlight, CoolUntil: rt.coolUntil, Error: rt.lastError, Models: models, LastLiveness: a.LastLiveness, LastCheckin: lastCheckin, Quota: quotaStatus(a, rt), MobileReward: mobileReward})
 	}
 	return out
 }
@@ -359,10 +406,10 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 	}
 	defer m.importing.Unlock()
 	if !targets.Valid(in.Target) || targets.WorkBuddy(in.Target) {
-		return "", errors.New("请选择 TraeWork、Trae Code 或 Qoder 的地区")
+		return "", errors.New("请选择 TraeWork、Trae Code、Qoder 或商汤小浣熊的地区")
 	}
-	if in.Priority < 0 || in.Priority > 99 {
-		return "", errors.New("优先级必须在 0～99 之间")
+	if in.Priority < -99 || in.Priority > 99 {
+		return "", errors.New("优先级必须在 -99～99 之间")
 	}
 	if in.LivenessModel != "" {
 		target, native, explicit := targets.Parse(in.LivenessModel)
@@ -371,10 +418,31 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 			return "", errors.New("导入的测活模型不属于该账号的产品与地区")
 		}
 	}
+	checkinDID, err := ParseTraeDeviceID(in.CheckinDeviceID)
+	if err != nil {
+		return "", err
+	}
+	if checkinDID != "" && !SupportsCheckin([]string{in.Target}) {
+		return "", errors.New("仅 Trae 国内版账号支持配置签到设备 ID")
+	}
 	c := in.Credential
-	for name, value := range map[string]string{"machine_id": c.MachineID, "machine_token": c.MachineToken, "machine_code": c.MachineCode, "machine_type": c.MachineType, "machine_os": c.MachineOS, "machine_hostname": c.MachineHostname} {
+	for name, value := range map[string]string{
+		"access_token":      c.AccessToken,
+		"refresh_token":     c.RefreshToken,
+		"pat":               c.PAT,
+		"device_id":         c.DeviceID,
+		"machine_id":        c.MachineID,
+		"machine_token":     c.MachineToken,
+		"machine_code":      c.MachineCode,
+		"machine_type":      c.MachineType,
+		"machine_os":        c.MachineOS,
+		"machine_hostname":  c.MachineHostname,
+		"org_code":          c.OrgCode,
+		"os_version":        c.OSVersion,
+		"trusted_device_id": c.TrustedDeviceID,
+	} {
 		if !httpguts.ValidHeaderFieldValue(value) {
-			return "", fmt.Errorf("设备字段 %s 包含非法 HTTP 头字符", name)
+			return "", fmt.Errorf("凭证或设备字段 %s 包含非法 HTTP 头字符", name)
 		}
 	}
 	if c.MachineHostname != "" {
@@ -399,7 +467,29 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 		c.MachineID = uuid.NewString()
 	}
 	if c.DeviceID == "" {
-		c.DeviceID = uuid.NewString()
+		if checkinDID != "" {
+			c.DeviceID = checkinDID
+		} else if strings.HasPrefix(in.Target, "trae") {
+			did, err := newTraeDeviceID()
+			if err != nil {
+				return "", err
+			}
+			c.DeviceID = did
+		} else {
+			c.DeviceID = uuid.NewString()
+		}
+	}
+	if strings.HasPrefix(in.Target, "raccoon:") {
+		c = ensureRaccoonDeviceProfile(c)
+		if c.AccessToken != "" && c.ExpiresAt == 0 {
+			if exp := raccoonJWTExpiry(c.AccessToken); exp > 0 {
+				c.ExpiresAt = exp
+			}
+		}
+		if c.AccessToken != "" && isRaccoonIAMToken(c.AccessToken) {
+			c.TokenKind = "iam"
+			c.RefreshToken = ""
+		}
 	}
 	if c.ClientID == "" {
 		c.ClientID = "ono9krqynydwx5"
@@ -465,6 +555,9 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 				c.MachineOS, c.MachineHostname, c.MachineLocal = a.Credential.MachineOS, a.Credential.MachineHostname, a.Credential.MachineLocal
 			}
 		}
+		if strings.HasPrefix(in.Target, "raccoon:") {
+			c = preserveRaccoonDeviceProfile(in.Credential, a.Credential, c, true)
+		}
 		break
 	}
 	m.mu.Unlock()
@@ -491,7 +584,7 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 
 	needsQoderUMID := m.qoderMachine != nil && strings.HasPrefix(in.Target, "qoder:") && (c.MachineLocal || c.MachineToken == "" || c.MachineToken == c.MachineID)
 	needsRefresh := c.AccessToken == "" || c.ExpiresAt > 0 && c.ExpiresAt < time.Now().Add(5*time.Minute).Unix()
-	needsUser := (c.UID == "" && strings.HasPrefix(in.Target, "trae")) || (strings.HasPrefix(in.Target, "qoder:") && c.UserType == "")
+	needsUser := (c.UID == "" && (strings.HasPrefix(in.Target, "trae") || strings.HasPrefix(in.Target, "raccoon:"))) || (strings.HasPrefix(in.Target, "qoder:") && c.UserType == "")
 	needsOutbound := needsQoderUMID || needsRefresh || needsUser
 
 	// 离线完整凭证重导入到原绑失效代理的已有账号时无需出站，允许直接落盘恢复凭证；
@@ -505,7 +598,6 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 		ctx = routed
 	}
 	adapter := m.adapters[strings.Split(in.Target, ":")[0]]
-	var err error
 	if needsQoderUMID {
 		c, err = m.qoderIdentity(ctx, in.Target, proxyID, c)
 		if err != nil {
@@ -513,6 +605,12 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 		}
 	}
 	if needsRefresh {
+		if strings.HasPrefix(in.Target, "raccoon:") && (c.TokenKind == "iam" || isRaccoonIAMToken(c.AccessToken) || strings.TrimSpace(c.RefreshToken) == "") {
+			if c.TokenKind == "iam" || isRaccoonIAMToken(c.AccessToken) {
+				return "", errors.New("小浣熊企业 IAM 令牌不支持自动刷新，请重新登录")
+			}
+			return "", errors.New("小浣熊凭证已过期且缺少 refresh_token，请重新登录")
+		}
 		wasBlocked := false
 		if reserved != nil {
 			m.mu.Lock()
@@ -549,6 +647,12 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 	}
 	if c.UID == "" && strings.HasPrefix(in.Target, "trae") {
 		c, err = m.adapters[strings.Split(in.Target, ":")[0]].(*Trae).user(ctx, c)
+		if err != nil {
+			return "", err
+		}
+	}
+	if c.UID == "" && strings.HasPrefix(in.Target, "raccoon:") {
+		c, err = m.adapters["raccoon"].(*Raccoon).user(ctx, c)
 		if err != nil {
 			return "", err
 		}
@@ -594,6 +698,10 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 				}
 			}
 			old := a
+			if strings.HasPrefix(in.Target, "raccoon:") && reserved == nil {
+				// 无 UID 重导入已有账号时，经 user_info 查出 UID 定位到旧账号后仍须保留原有持久化设备画像。
+				c = preserveRaccoonDeviceProfile(in.Credential, a.Credential, c, false)
+			}
 			if !slices.Contains(a.Targets, in.Target) {
 				a.Targets = append(slices.Clone(a.Targets), in.Target)
 			}
@@ -604,6 +712,9 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 			}
 			if in.Name != "" {
 				a.Name = in.Name
+			}
+			if checkinDID != "" {
+				a.CheckinDeviceID = checkinDID
 			}
 			m.data.Accounts[i] = a
 			if err = m.saveLocked(); err != nil {
@@ -623,7 +734,7 @@ func (m *Manager) Import(ctx context.Context, in AccountInput) (string, error) {
 	if name == "" {
 		name = "新平台账号"
 	}
-	a := Account{ImportDigest: importDigest, ID: id, BindingEpoch: uuid.NewString(), ProxyID: in.ProxyID, Name: name, Targets: []string{in.Target}, Credential: c, Groups: slices.Clone(in.Groups), Priority: in.Priority, Disabled: in.Disabled, Paused: in.Paused, BlockedModels: slices.Clone(in.BlockedModels), LivenessModel: in.LivenessModel}
+	a := Account{ImportDigest: importDigest, ID: id, BindingEpoch: uuid.NewString(), ProxyID: in.ProxyID, Name: name, Targets: []string{in.Target}, Credential: c, Groups: slices.Clone(in.Groups), Priority: in.Priority, Disabled: in.Disabled, Paused: in.Paused, BlockedModels: slices.Clone(in.BlockedModels), LivenessModel: in.LivenessModel, CheckinDeviceID: checkinDID}
 	m.data.Accounts = append(m.data.Accounts, a)
 	if err = m.saveLocked(); err != nil {
 		m.data.Accounts = m.data.Accounts[:len(m.data.Accounts)-1]
@@ -649,8 +760,8 @@ func (m *Manager) finishImportLocked(id string, rt *runtime) (string, error) {
 func (m *Manager) Update(id string, in AccountInput, remove bool) error {
 	var reprobe string
 	err := m.update(id, func(a *Account) error {
-		if in.Priority < 0 || in.Priority > 99 {
-			return errors.New("优先级必须在 0～99 之间")
+		if in.Priority < -99 || in.Priority > 99 {
+			return errors.New("优先级必须在 -99～99 之间")
 		}
 		if in.LivenessModel != "" {
 			target, native, explicit := targets.Parse(in.LivenessModel)
@@ -658,12 +769,27 @@ func (m *Manager) Update(id string, in AccountInput, remove bool) error {
 				return errors.New("批量与定时测活模型必须属于该账号的产品与地区")
 			}
 		}
+		checkinDID, err := ParseTraeDeviceID(in.CheckinDeviceID)
+		if err != nil {
+			return err
+		}
+		if checkinDID != "" && !SupportsCheckin(a.Targets) {
+			return errors.New("仅 Trae 国内版账号支持配置签到设备 ID")
+		}
 		if in.ProxyID != "" && in.ProxyID != a.ProxyID {
 			reprobe = in.ProxyID
 		}
 		a.ProxyID, a.Name = in.ProxyID, strings.TrimSpace(in.Name)
 		a.Groups, a.Priority, a.Disabled = slices.Clone(in.Groups), in.Priority, in.Disabled
 		a.Paused, a.BlockedModels, a.LivenessModel = in.Paused, slices.Clone(in.BlockedModels), in.LivenessModel
+		if in.AutoBlockedModels != nil {
+			if len(in.AutoBlockedModels) == 0 {
+				a.AutoBlockedModels = nil
+			} else {
+				a.AutoBlockedModels = slices.Clone(in.AutoBlockedModels)
+			}
+		}
+		a.CheckinDeviceID = checkinDID
 		return nil
 	}, remove, false)
 	if err == nil && !remove {
@@ -805,6 +931,13 @@ func (m *Manager) credential(ctx context.Context, id, target string) (Credential
 	}
 	if c.AccessToken != "" && (c.ExpiresAt == 0 || c.ExpiresAt > time.Now().Add(5*time.Minute).Unix()) {
 		return c, nil
+	}
+	// 企业 IAM 或无 refresh_token 的小浣熊凭证不可自动刷新，直接报错而不落盘 .refresh- 保护文件。
+	if strings.HasPrefix(target, "raccoon:") && (c.TokenKind == "iam" || isRaccoonIAMToken(c.AccessToken) || strings.TrimSpace(c.RefreshToken) == "") {
+		if c.TokenKind == "iam" || isRaccoonIAMToken(c.AccessToken) {
+			return c, errors.New("小浣熊企业 IAM 令牌已过期且不支持自动刷新，请重新登录")
+		}
+		return c, errors.New("小浣熊凭证已过期且缺少 refresh_token，请重新登录")
 	}
 	if err := m.markRefreshing(id); err != nil {
 		return Credential{}, err
@@ -1013,6 +1146,8 @@ func (m *Manager) proxyHosts() map[string][]string {
 				}
 			case *Qoder:
 				base = adapter.probeBase(target, a.Credential, a.ProxyID)
+			case *Raccoon:
+				base = adapter.base()
 			}
 			if u, err := url.Parse(base); err == nil && u.Hostname() != "" && !slices.Contains(hosts[a.ProxyID], u.Hostname()) {
 				hosts[a.ProxyID] = append(hosts[a.ProxyID], u.Hostname())
@@ -1024,6 +1159,11 @@ func (m *Manager) proxyHosts() map[string][]string {
 
 // SetUsage 在开始服务前接入共用时序账本；平台累计账本仍保留，旧记录不伪造时间。
 func (m *Manager) SetUsage(recorder *usage.Recorder) { m.usage = recorder }
+
+// SetModelBlocked 在开始服务前接入渠道级与分组级模型屏蔽判定；回调仅在 m.mu 锁外调用。
+func (m *Manager) SetModelBlocked(fn func(target, model string, groups []string) bool) {
+	m.modelBlocked = fn
+}
 
 type unboundRouteKey struct{}
 type boundRouteKey struct{}

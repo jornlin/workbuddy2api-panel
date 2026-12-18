@@ -777,6 +777,52 @@ func TestLivenessDefaults(t *testing.T) {
 	}
 }
 
+// TestSchedulePacingAndKeepaliveRenewDefaults 验证定时保活提前续期窗口与后台任务节流抖动配置的默认值、0 关闭与非法值拒绝。
+func TestSchedulePacingAndKeepaliveRenewDefaults(t *testing.T) {
+	c := Default()
+	if err := c.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if c.KeepaliveRenewBeforeDur != 168*time.Hour ||
+		c.TaskSlotJitterDur != 5*time.Minute ||
+		c.TaskKindStaggerDur != 10*time.Second ||
+		c.TaskAccountDelayDur != 2*time.Second ||
+		c.TaskAccountJitterDur != 3*time.Second {
+		t.Fatalf("默认值不对: renew=%v slot=%v stagger=%v delay=%v jitter=%v",
+			c.KeepaliveRenewBeforeDur, c.TaskSlotJitterDur, c.TaskKindStaggerDur, c.TaskAccountDelayDur, c.TaskAccountJitterDur)
+	}
+
+	fp := filepath.Join(t.TempDir(), "c.json")
+	// 显式设 "0" 表示关闭对应节流/窗口；空串回落默认。
+	if err := os.WriteFile(fp, []byte(`{"schedule":{"keepalive_renew_before":"0","task_slot_jitter":"0","task_kind_stagger":"0","task_account_delay":"0","task_account_jitter":"0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cZero, err := Load(fp)
+	if err != nil {
+		t.Fatalf("0 应合法: %v", err)
+	}
+	if cZero.KeepaliveRenewBeforeDur != 0 || cZero.TaskSlotJitterDur != 0 || cZero.TaskKindStaggerDur != 0 ||
+		cZero.TaskAccountDelayDur != 0 || cZero.TaskAccountJitterDur != 0 {
+		t.Fatalf("全 0 未生效: %+v", cZero)
+	}
+
+	for _, bad := range []string{
+		`{"schedule":{"keepalive_renew_before":"-1h"}}`,
+		`{"schedule":{"task_slot_jitter":"60m"}}`,
+		`{"schedule":{"task_slot_jitter":"-5s"}}`,
+		`{"schedule":{"task_kind_stagger":"bad"}}`,
+		`{"schedule":{"task_account_delay":"-1s"}}`,
+		`{"schedule":{"task_account_jitter":"nope"}}`,
+	} {
+		if err := os.WriteFile(fp, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(fp); err == nil {
+			t.Errorf("%s 应报错", bad)
+		}
+	}
+}
+
 // TestPromptDefaultPassthrough 默认 prompt.mode=passthrough（对齐上游：透传客户端
 // 原始 system 是更保守的缺省）；custom 由用户显式选择，此时 PromptText 为内置默认（非空）。
 func TestPromptDefaultPassthrough(t *testing.T) {
@@ -974,22 +1020,65 @@ func TestServerReadTimeout(t *testing.T) {
 	}
 }
 
-// TestModelRoutes 模型路由：去两端空白；match / target 空着、target 带 * 都在加载时报错。
+// TestModelRoutes 模型路由：单目标与多目标数组归一化、单 * 通配捕获校验、保留 override_catalog；空值与非法通配在加载时报错。
 func TestModelRoutes(t *testing.T) {
-	c, err := ParseConfig([]byte(`{"model_routes":[{"match":" claude-* ","target":" glm-5.2"}]}`))
+	c, err := ParseConfig([]byte(`{"model_routes":[
+		{"match":" claude-* ","target":" glm-5.2","override_catalog":true},
+		{"match":"gpt-9","targets":[" cn:glm-5.2 "]},
+		{"match":"deepseek-v4.1-flash","targets":[" global:deepseek-v4.1-flash ","traecode:cn:deepseek-v4.1-flash","global:deepseek-v4.1-flash","global:deepseek-v4.1-flash-sg"],"override_catalog":true},
+		{"match":"trae:*","targets":["traecode:cn:*","cn:*","*"]}
+	]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.ModelRoutes) != 1 || c.ModelRoutes[0].Match != "claude-*" || c.ModelRoutes[0].Target != "glm-5.2" {
-		t.Errorf("routes=%+v", c.ModelRoutes)
+	wantRoutes := []livecfg.ModelRoute{
+		{Match: "claude-*", Target: "glm-5.2", OverrideCatalog: true},
+		{Match: "gpt-9", Target: "cn:glm-5.2"},
+		{Match: "deepseek-v4.1-flash", Targets: []string{"global:deepseek-v4.1-flash", "traecode:cn:deepseek-v4.1-flash", "global:deepseek-v4.1-flash-sg"}, OverrideCatalog: true},
+		{Match: "trae:*", Targets: []string{"traecode:cn:*", "cn:*", "*"}},
+	}
+	if !reflect.DeepEqual(c.ModelRoutes, wantRoutes) {
+		t.Errorf("routes=%+v want %+v", c.ModelRoutes, wantRoutes)
 	}
 	for raw, want := range map[string]string{
 		`{"model_routes":[{"match":"a","target":"b"},{"match":" ","target":"b"}]}`: "model_routes[1]",
 		`{"model_routes":[{"match":"a"}]}`:                                         "都不能为空",
+		`{"model_routes":[{"match":"a","targets":[" ",""]}]}`:                      "都不能为空",
+		`{"model_routes":[{"match":"a","target":"b","targets":["c"]}]}`:            "不能同时指定不同目标",
 		`{"model_routes":[{"match":"a","target":"glm-*"}]}`:                        "不能带 *",
+		`{"model_routes":[{"match":"*a*","target":"glm-*"}]}`:                      "不能带 *",
+		`{"model_routes":[{"match":"trae:*","target":"traecode:cn:**"}]}`:          "最多只能带一个 *",
+		`{"model_routes":[{"match":"trae:*","target":"*:glm-5.2"}]}`:               "不能用于通配渠道前缀",
+		`{"model_routes":[{"match":"a","target":"global:"}]}`:                      "渠道前缀后缺少模型名",
+		`{"model_routes":[{"match":"a","target":"GLOBAL:"}]}`:                      "渠道前缀后缺少模型名",
+		`{"model_routes":[{"match":"TraeCode:CN:","target":"glm-5.2"}]}`:           "渠道前缀后缺少模型名",
+		`{"model_routes":[{"match":"a b","target":"glm-5.2"}]}`:                    "不能有空白字符",
+		`{"model_routes":[{"match":"a","targets":["glm 5.2"]}]}`:                   "不能有空白字符",
 	} {
 		if _, err := ParseConfig([]byte(raw)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err=%v want %q", raw, err, want)
+		}
+	}
+}
+
+// TestModelsBlocked 渠道级模型屏蔽配置：规整渠道前缀与大小写去重；裸名、未知渠道或含空白字符在加载时报错。
+func TestModelsBlocked(t *testing.T) {
+	c, err := ParseConfig([]byte(`{"models":{"blocked":[" cn:GLM-* ","workbuddy:global:GPT-5.5","traework:cn:claude-*","workbuddy:cn:glm-*"," "]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cn:GLM-*", "global:GPT-5.5", "traework:cn:claude-*"}
+	if !reflect.DeepEqual(c.Models.Blocked, want) {
+		t.Fatalf("Models.Blocked=%v want %v", c.Models.Blocked, want)
+	}
+	for raw, wantErr := range map[string]string{
+		`{"models":{"blocked":["glm-5.2"]}}`:    "必须带渠道前缀",
+		`{"models":{"blocked":["unknown:x"]}}`:  "必须带渠道前缀",
+		`{"models":{"blocked":["cn:"]}}`:        "必须带渠道前缀",
+		`{"models":{"blocked":["cn:glm 5.2"]}}`: "不能有空白字符",
+	} {
+		if _, err := ParseConfig([]byte(raw)); err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%s: err=%v want %q", raw, err, wantErr)
 		}
 	}
 }

@@ -4,9 +4,13 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, creditPercent, creditsText, filterAccounts, groupLine, isFrozen,
-  livenessModels, livenessSummary, namesOf, NO_GROUP, notesOf, parseCardSort, poolCredits, rateLimitInfo, relabel, sortAccounts,
+  accountHealth, accountName, activeRateLimits, batchParam, batchSummary, blockedLabel, cardSortKey, checkinNotice, creditPercent, creditsText, cstDay, filterAccounts, groupLine, isFrozen,
+  livenessModels, livenessSummary, MAX_PRIORITY, MIN_PRIORITY, namesOf, NO_GROUP, normalizeRaccoonCredentialInput, normalizeTraeDeviceIdInput, notesOf, parseCardSort, poolCredits,
+  providerCheckinDoneToday, providerCheckinSummary, raccoonMobileRewardDone, rateLimitInfo, relabel, sortAccounts, summarizeAccountStates, summarizeWorkBuddyByRealm,
+  supportsProviderCheckin, supportsRaccoonMobileReward,
 } from './accounts'
+import { adaptivePoolPollMs } from './queries'
+import { paginate } from './pagination'
 import type { Account, Model } from './types'
 
 const base: Account = {
@@ -14,6 +18,21 @@ const base: Account = {
 }
 const now = Date.parse('2026-09-28T12:00:00Z')
 const iso = (ms: number) => new Date(ms).toISOString()
+
+describe('checkinNotice', () => {
+  it('签到和余额刷新分别判断，查到余额也不能把失败当成成功', () => {
+    expect(checkinNotice({ checkin_done: false, credits: 25, checkin_message: '活动未开启' }))
+      .toEqual({ level: 'danger', text: '签到失败：活动未开启' })
+    expect(checkinNotice({ checkin_done: true, credits: 0, credits_total: 200 }))
+      .toEqual({ level: 'success', text: '签到成功，积分 0 / 200' })
+    expect(checkinNotice({ checkin_done: true, checkin_message: '已签' }))
+      .toEqual({ level: 'success', text: '今日已签到' })
+    expect(checkinNotice({ checkin_done: true, balance_error: '超时' }))
+      .toEqual({ level: 'warning', text: '签到成功，刷新余额失败：超时' })
+    expect(checkinNotice({ checkin_done: false, checkin_message: '已结束', balance_error: '超时' }))
+      .toEqual({ level: 'danger', text: '签到失败：已结束，刷新余额失败：超时' })
+  })
+})
 
 describe('accountHealth', () => {
   it('禁用优先于冷却', () => {
@@ -61,9 +80,11 @@ describe('账号表辅助', () => {
     const a = { ...base, rate_limited_models: [{ model: '' }, { model: 'y', until: iso(now + 1000) }, { model: 'z', kind: 'model_unavailable' }] }
     expect(activeRateLimits(a).map((m) => m.model)).toEqual(['y', 'z'])
   })
-  it('积分百分比：有总额用总额，没有按池内最高', () => {
+  it('积分百分比：有总额用总额，没有按池内最高并钳制在 0–100', () => {
     expect(creditPercent({ ...base, credits: 25, credits_total: 100 }, 999)).toBe(25)
     expect(creditPercent({ ...base, credits: 25 }, 50)).toBe(50)
+    expect(creditPercent({ ...base, credits: 500, disabled: true }, 50)).toBe(100)
+    expect(creditPercent({ ...base, credits: -10 }, 50)).toBe(0)
   })
   it('企业版不限量（credits_total=-1）：显示「不限」、进度满，不计入池内合计和最高余额', () => {
     const unlimited = { ...base, uid: 'ent', enterprise: true, credits: 2 ** 40, credits_total: -1 }
@@ -74,6 +95,24 @@ describe('账号表辅助', () => {
     expect(creditsText(null, undefined)).toBe('—')
     const pool = poolCredits([{ ...base, credits: 30, credits_total: 100 }, { ...base, credits: 80 }, unlimited])
     expect(pool).toEqual({ remain: 110, total: 100, unlimited: 1, max: 80 })
+  })
+  it('池内积分合计与最高余额排除已禁用账号（含禁用的企业不限量号），保留冷却与暂停选号账号并钳制异常值', () => {
+    const disabledNormal = { ...base, uid: 'dis1', disabled: true, credits: 9000, credits_total: 10000 }
+    const disabledUnlimited = { ...base, uid: 'dis2', disabled: true, enterprise: true, credits: 2 ** 40, credits_total: -1 }
+    const cooling = { ...base, uid: 'cool', cooling: true, cool_remaining_sec: 60, credits: 40, credits_total: 200 }
+    const paused = { ...base, uid: 'pause', paused: true, credits: 60, credits_total: 100 }
+    expect(poolCredits([disabledNormal, disabledUnlimited, cooling, paused])).toEqual({
+      remain: 100, total: 300, unlimited: 0, max: 60,
+    })
+    expect(poolCredits([disabledNormal, disabledUnlimited])).toEqual({
+      remain: 0, total: 0, unlimited: 0, max: 1,
+    })
+    // 异常空值、负值与 credits_total=0 / 非 -1 负值不拉低合计
+    expect(poolCredits([
+      { ...base, uid: 'nullc', credits: null, credits_total: undefined },
+      { ...base, uid: 'neg', credits: -50, credits_total: -20 },
+      { ...base, uid: 'zero', credits: 25, credits_total: 0 },
+    ])).toEqual({ remain: 25, total: 0, unlimited: 0, max: 25 })
   })
   it('按状态和关键字筛选、按列排序', () => {
     const list = [
@@ -228,6 +267,48 @@ describe('livenessModels', () => {
   it('企业专属模型只给企业号', () => {
     expect(livenessModels(models, { realm: 'cn', enterprise: true })).toEqual(['glm-5.2', 'claude-x', 'deepseek-v4'])
   })
+  it('自动过滤渠道禁用、对外隐藏、所属分组屏蔽与单号手动屏蔽，保留上游自动拒绝项以便单测恢复', async () => {
+    const { isProviderAccountModelBlocked, providerLivenessModels } = await import('./accounts')
+    const wbCatalog: Model[] = [
+      { id: 'global:gpt-5' },
+      { id: 'global:gemini-2.5-pro' },
+      { id: 'global:deepseek-v3' },
+      { id: 'global:kimi-k3.1-pro' },
+      { id: 'global:hidden-m' },
+    ]
+    const ctx = {
+      channelBlocked: ['global:gpt-*'],
+      hidden: new Set(['global:hidden-m', 'traework:cn:hidden-t']),
+      groups: [{ id: 'g1', blocked_models: ['gemini-*', 'traework:cn:qwen4-*'] }],
+    }
+    expect(livenessModels(wbCatalog, {
+      realm: 'global',
+      groups: ['g1'],
+      blocked_models: [
+        { model: 'deepseek-*', at: '' },
+        { model: 'kimi-k3.1-pro', auto: true, reason: '11158', at: '' },
+      ],
+    }, ctx)).toEqual(['kimi-k3.1-pro'])
+
+    const providerAcc = {
+      groups: ['g1'],
+      blocked_models: ['traework:cn:glm-*'],
+      auto_blocked_models: [{ model: 'traework:cn:kimi-k3.1-pro', reason: '10404' }],
+    }
+    const providerCatalog = [
+      { id: 'qwen4-max', name: 'Qwen4' },
+      { id: 'glm-5.4', name: 'GLM' },
+      { id: 'hidden-t', name: 'Hidden' },
+      { id: 'kimi-k3.1-pro', name: 'Kimi' },
+      { id: 'doubao-seed', name: 'Doubao' },
+    ]
+    expect(providerLivenessModels(providerCatalog, 'traework:cn', providerAcc, ctx).map(([id]) => id)).toEqual([
+      'traework:cn:kimi-k3.1-pro',
+      'traework:cn:doubao-seed',
+    ])
+    expect(isProviderAccountModelBlocked('traework:cn:kimi-k3.1-pro', providerAcc, { ...ctx, includeAuto: true })).toBe(true)
+    expect(isProviderAccountModelBlocked('traework:cn:doubao-seed', providerAcc, { ...ctx, includeAuto: true })).toBe(false)
+  })
 })
 
 describe('batchParam', () => {
@@ -256,5 +337,139 @@ describe('batchSummary', () => {
       title: '移除：1 个成功，1 个失败',
       lines: ['gone：account not found', '一号 已移除，但凭证文件没删掉：permission denied'],
     })
+  })
+})
+
+describe('providerCheckin', () => {
+  it('按北京时间切日、仅识别 Trae 国内目标并汇总签到文案', () => {
+    const crossUtcDay = Date.parse('2026-12-02T17:30:00Z') // 北京时间 2026-12-03 01:30
+    expect(cstDay(crossUtcDay)).toBe('2026-12-03')
+    expect(supportsProviderCheckin(['traework:cn'])).toBe(true)
+    expect(supportsProviderCheckin(['traecode:cn'])).toBe(true)
+    expect(supportsProviderCheckin(['qoder:cn', 'qoder:global'])).toBe(false)
+
+    expect(providerCheckinDoneToday({ checked_at: '2026-12-02T17:30:00Z', day: '2026-12-03', status: 'claimed', credits: 100 }, crossUtcDay)).toBe(true)
+    expect(providerCheckinDoneToday({ checked_at: '2026-12-02T10:00:00Z', day: '2026-12-02', status: 'claimed', credits: 100 }, crossUtcDay)).toBe(false)
+    expect(providerCheckinDoneToday({ checked_at: '2026-12-02T17:30:00Z', day: '2026-12-03', status: 'failed', message: '401' }, crossUtcDay)).toBe(false)
+
+    expect(providerCheckinSummary({ checked_at: '', status: 'claimed', credits: 100, extra_credits: 50, unit: 'credits' })).toBe('签到成功（+100，额外 +50 credits）')
+    expect(providerCheckinSummary({ checked_at: '', status: 'already', credits: 100 })).toBe('今日已签到（+100 credits）')
+    expect(providerCheckinSummary({ checked_at: '', status: 'unavailable', message: '官方未开放每日签到' })).toBe('官方未开放每日签到')
+    expect(providerCheckinSummary({ checked_at: '', status: 'failed', message: 'HTTP 502' })).toBe('签到失败：HTTP 502')
+  })
+
+  it('从纯数字、iCubeAuthInfo 键名与 storage.json 中提取唯一 Trae 数字 did', () => {
+    expect(normalizeTraeDeviceIdInput('  7483920192837465  ')).toBe('7483920192837465')
+    expect(normalizeTraeDeviceIdInput('"iCubeAuthInfo://icube-dc:7483920192837465"')).toBe('7483920192837465')
+    expect(normalizeTraeDeviceIdInput('"iCubeAuthInfo://icube-dc:7483920192837465": "encrypted=="')).toBe('7483920192837465')
+    expect(normalizeTraeDeviceIdInput('{"iCubeAuthInfo://icube.cloudide":"enc","iCubeAuthInfo://icube-dc:7483920192837465":"kp"}')).toBe('7483920192837465')
+    // 多个不同 did 原样保留交由后端返回冲突报错
+    const multi = '{"iCubeAuthInfo://icube-dc:7483920192837465":"1","iCubeAuthInfo://icube-dc:8483920192837466":"2"}'
+    expect(normalizeTraeDeviceIdInput(multi)).toBe(multi)
+  })
+})
+
+describe('商汤小浣熊辅助函数', () => {
+  it('识别支持手动移动端领分的账号与已领取状态', () => {
+    expect(supportsRaccoonMobileReward(['raccoon:cn'])).toBe(true)
+    expect(supportsRaccoonMobileReward(['qoder:cn'])).toBe(false)
+    expect(supportsRaccoonMobileReward([])).toBe(false)
+
+    expect(raccoonMobileRewardDone(undefined)).toBe(false)
+    expect(raccoonMobileRewardDone({ status: 'failed' })).toBe(false)
+    expect(raccoonMobileRewardDone({ status: 'granted' })).toBe(true)
+    expect(raccoonMobileRewardDone({ status: 'already_granted' })).toBe(true)
+  })
+
+  it('规范化官方 auth.json / desktop-device-identity.json 为网关导入格式', () => {
+    const out = normalizeRaccoonCredentialInput({
+      access_token: 'acc-1',
+      refresh_token: 'ref-1',
+      office_identity: 'org-1',
+      clientDeviceId: 'dev-uuid-1',
+      deviceName: 'box-host',
+      os: 'linux',
+      osVersion: '6.12.0',
+    })
+    expect(out.access_token).toBe('acc-1')
+    expect(out.refresh_token).toBe('ref-1')
+    expect(out.org_code).toBe('org-1')
+    expect(out.device_id).toBe('dev-uuid-1')
+    expect(out.machine_hostname).toBe('box-host')
+    expect(out.machine_os).toBe('linux')
+    expect(out.os_version).toBe('6.12.0')
+
+    // office_identity=personal 不映射为 org_code；已有字段不被覆盖；毫秒与字符串 expiresAt 归一化为 Unix 秒
+    const personal = normalizeRaccoonCredentialInput({
+      access_token: 'acc-2',
+      office_identity: 'personal',
+      device_id: 'keep-id',
+      clientDeviceId: 'other-id',
+      expiresAt: 1797251315000,
+    })
+    expect(personal.org_code).toBeUndefined()
+    expect(personal.device_id).toBe('keep-id')
+    expect(personal.expires_at).toBe(1797251315)
+
+    const strExp = normalizeRaccoonCredentialInput({
+      access_token: 'acc-3',
+      expires_at: '1797251315',
+    })
+    expect(strExp.expires_at).toBe(1797251315)
+  })
+})
+
+describe('负优先级、优先级排序与分域统计 / 分页辅助', () => {
+  it('支持 -99～99 负优先级展示与按优先级稳定排序', () => {
+    expect(MIN_PRIORITY).toBe(-99)
+    expect(MAX_PRIORITY).toBe(99)
+    expect(groupLine({ priority: -1 }, () => undefined)).toBe('优先级 -1')
+    expect(groupLine({ priority: 0 }, () => undefined)).toBe('')
+    expect(parseCardSort('priority:ascending')).toEqual({ column: 'priority', direction: 'ascending' })
+    expect(cardSortKey({ column: 'priority', direction: 'descending' })).toBe('priority:descending')
+
+    const list: Account[] = [
+      { ...base, uid: 'def1' },
+      { ...base, uid: 'low', priority: 5 },
+      { ...base, uid: 'vip', priority: -10 },
+      { ...base, uid: 'def2', priority: 0 },
+      { ...base, uid: 'high', priority: -1 },
+    ]
+    expect(sortAccounts(list, 'priority', false).map((a) => a.uid)).toEqual(['vip', 'high', 'def1', 'def2', 'low'])
+    expect(sortAccounts(list, 'priority', true).map((a) => a.uid)).toEqual(['low', 'def1', 'def2', 'high', 'vip'])
+  })
+
+  it('按国内版与国际版分开统计账号状态和积分（排除已禁用）', () => {
+    const list: Account[] = [
+      { ...base, uid: 'cn1', realm: 'cn', credits: 100, credits_total: 200 },
+      { ...base, uid: 'cn2', realm: 'cn', disabled: true, credits: 900, credits_total: 1000 },
+      { ...base, uid: 'cn3', enterprise: true, credits: 2 ** 40, credits_total: -1 },
+      { ...base, uid: 'g1', realm: 'global', credits: 45, credits_total: 100 },
+      { ...base, uid: 'g2', realm: 'global', cool_remaining_sec: 30, credits: 25, credits_total: 50 },
+    ]
+    expect(summarizeAccountStates(list, now)).toEqual({
+      total: 5, healthy: 3, cooling: 1, disabled: 1, paused: 0, blocked: 0,
+    })
+    const realms = summarizeWorkBuddyByRealm(list, now)
+    expect(realms.hasBoth).toBe(true)
+    expect(realms.cn).toEqual({
+      realm: 'cn', total: 3, healthy: 2, cooling: 0, disabled: 1, paused: 0, blocked: 0, remain: 100, creditsTotal: 200, unlimited: 1,
+    })
+    expect(realms.global).toEqual({
+      realm: 'global', total: 2, healthy: 1, cooling: 1, disabled: 0, paused: 0, blocked: 0, remain: 70, creditsTotal: 150, unlimited: 0,
+    })
+    expect(summarizeWorkBuddyByRealm(list.slice(0, 2), now).hasBoth).toBe(false)
+  })
+
+  it('分页切片与大号池自适应轮询间隔', () => {
+    const nums = Array.from({ length: 50 }, (_, i) => i + 1)
+    expect(paginate(nums, 1, 24)).toEqual({ items: nums.slice(0, 24), page: 1, totalPages: 3, start: 1, end: 24 })
+    expect(paginate(nums, 99, 24)).toEqual({ items: nums.slice(48, 50), page: 3, totalPages: 3, start: 49, end: 50 })
+    expect(paginate(nums, 2, 0)).toEqual({ items: nums, page: 1, totalPages: 1, start: 1, end: 50 })
+    expect(paginate([], 1, 24)).toEqual({ items: [], page: 1, totalPages: 1, start: 0, end: 0 })
+
+    expect(adaptivePoolPollMs(10, 5000)).toBe(5000)
+    expect(adaptivePoolPollMs(50, 5000)).toBe(15_000)
+    expect(adaptivePoolPollMs(200, 5000)).toBe(30_000)
   })
 })

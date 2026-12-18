@@ -13,12 +13,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/yreidev/workbuddy2api-panel/internal/glob"
 	"github.com/yreidev/workbuddy2api-panel/internal/livecfg"
 	"github.com/yreidev/workbuddy2api-panel/internal/prompt"
+	"github.com/yreidev/workbuddy2api-panel/internal/targets"
 )
 
 // Config 顶层配置。
@@ -32,9 +36,8 @@ type Config struct {
 	// 用在没有 /etc/resolv.conf 的环境（Android、精简容器）。WB2A_DNS（逗号分隔）覆盖。需重启。
 	DNSServers []string `json:"dns_servers,omitempty"`
 
-	// ModelRoutes 模型路由：客户端发来的模型名不在上游目录里时，从上往下找第一条 match
-	// 匹配的规则（只认 * 通配，不区分大小写），改用它的 target。三个对话入口都生效，
-	// 带 cn: / global: 前缀的名字不改；target 可以带前缀。缺省为空（不路由）。热生效。
+	// ModelRoutes 模型路由：按顺序匹配规则（只认 * 通配，不区分大小写），映射到单个 target 或按顺序兜底的 targets 候选池。
+	// 默认仅改写上游目录里没有的名字，开启 override_catalog 后目录已有同名模型也按本条调度；显式渠道前缀请求仅在规则 match 也显式写了前缀时才匹配。缺省为空（不路由），热生效。
 	ModelRoutes []livecfg.ModelRoute `json:"model_routes"`
 
 	Models struct {
@@ -42,6 +45,10 @@ type Config struct {
 		// 前缀的只藏那个域，裸名两个域都藏；精确匹配、区分大小写。按经模型路由改写后实际发往
 		// 上游的模型判，和客户端密钥的模型白名单叠加。缺省为空。热生效。
 		Hidden []string `json:"hidden"`
+		// Blocked 渠道级禁用的模型：必填已注册渠道前缀（如 global:gpt-*、traework:cn:glm-5.4），
+		// 支持 * 通配、不区分大小写。该渠道下所有存量及新增账号均不接匹配模型；开启跨域负载均衡发裸名时
+		// 会自动避开被屏蔽的域。缺省为空。热生效。
+		Blocked []string `json:"blocked"`
 	} `json:"models"`
 
 	Panel struct {
@@ -172,6 +179,21 @@ type Config struct {
 		// Default()、再在 normalize 里回落 true，显式 false 被归一化吞掉，「关闭」永远无效。
 		// 这里在解码时记下出现过的键，normalize 只给没出现的键补 true。
 		set map[string]bool `json:"-"`
+
+		// KeepaliveRenewBefore 定时保活提前续期窗口（默认 "168h" = 7 天）：定时保活只刷新距过期不足该时长
+		// （或无到期时间）的账号，避免对 30 天有效期的 token 每天强制轮换；"0" = 每次定时保活都全量强制刷新。
+		// 面板手动「全部保活」不受此窗口限制。热生效。
+		KeepaliveRenewBefore string `json:"keepalive_renew_before"`
+
+		// 后台任务节流与随机抖动（全部热生效）：
+		//   - TaskSlotJitter：整点任务启动随机延迟上限（默认 "5m"，上限 "55m"，"0" = 准点）；余额刷新/定时测活每轮也叠加不超过自身间隔的随机抖动。
+		//   - TaskKindStagger：同整点槽位多类任务按序错峰基础间隔（默认 "10s"，"0" = 不错峰）。
+		//   - TaskAccountDelay：后台任务账号间基础间隔（默认 "2s"，"0" = 不停顿）。
+		//   - TaskAccountJitter：账号间随机附加间隔上限（默认 "3s"，"0" = 固定间隔），实际等待 [delay, delay+jitter]。
+		TaskSlotJitter    string `json:"task_slot_jitter"`
+		TaskKindStagger   string `json:"task_kind_stagger"`
+		TaskAccountDelay  string `json:"task_account_delay"`
+		TaskAccountJitter string `json:"task_account_jitter"`
 	} `json:"schedule"`
 
 	Global struct {
@@ -200,9 +222,9 @@ type Config struct {
 		// 请求前两段对调（applicationName 国内版 WorkBuddy、国际版 workbuddy-ai）。
 		UserAgent string `json:"user_agent"`
 		// ClientVersion 桌面端版本（UA 的版本段、X-IDE-Version 与 X-Client-Version），两域共用一个值。
-		// 空 = 内置默认：国内版 5.11.3、国际版 5.11.7（官方安装包）。
+		// 空 = 内置默认：国内版 5.13.1、国际版 5.12.5（官方安装包）。
 		ClientVersion string `json:"client_version"`
-		// CliVersion 出站 UA 中 `CLI/<ver>` 段与 harnessMetadata 的版本。空 = 内置默认 2.176.0（两域桌面端内置的 CLI）。
+		// CliVersion 出站 UA 中 `CLI/<ver>` 段与 harnessMetadata 的版本。空 = 内置默认：国内版 2.185.0、国际版 2.181.0。
 		CliVersion string `json:"cli_version"`
 		// ImageBaseCN / ImageBaseGlobal 生图接口 base 覆盖（/v2/images/*）；空 = 内置默认
 		// （国内版 copilot.tencent.com、国际版 www.codebuddy.ai）。
@@ -311,17 +333,22 @@ type Config struct {
 	} `json:"session_sticky"`
 
 	// 解析后
-	SoftRateDur            time.Duration `json:"-"`
-	SoftRateMaxDur         time.Duration `json:"-"`
-	BreakerCooldownDur     time.Duration `json:"-"`
-	BreakerCooldownMaxD    time.Duration `json:"-"`
-	DegradeCooldownDur     time.Duration `json:"-"`
-	DegradeCooldownMaxD    time.Duration `json:"-"`
-	SessionTTL             time.Duration `json:"-"`
-	SessionGCInterval      time.Duration `json:"-"`
-	BalanceRefreshInterval time.Duration `json:"-"` // 0 = 不启动（enabled=false）
-	LivenessInterval       time.Duration `json:"-"` // 定时测活间隔；0 = 关闭（liveness_enabled=false）
-	ExpiringSoonDur        time.Duration `json:"-"`
+	SoftRateDur             time.Duration `json:"-"`
+	SoftRateMaxDur          time.Duration `json:"-"`
+	BreakerCooldownDur      time.Duration `json:"-"`
+	BreakerCooldownMaxD     time.Duration `json:"-"`
+	DegradeCooldownDur      time.Duration `json:"-"`
+	DegradeCooldownMaxD     time.Duration `json:"-"`
+	SessionTTL              time.Duration `json:"-"`
+	SessionGCInterval       time.Duration `json:"-"`
+	BalanceRefreshInterval  time.Duration `json:"-"` // 0 = 不启动（enabled=false）
+	LivenessInterval        time.Duration `json:"-"` // 定时测活间隔；0 = 关闭（liveness_enabled=false）
+	KeepaliveRenewBeforeDur time.Duration `json:"-"` // 定时保活提前续期窗口；0 = 每次全量强制刷新
+	TaskSlotJitterDur       time.Duration `json:"-"` // 整点与周期任务随机启动抖动上限
+	TaskKindStaggerDur      time.Duration `json:"-"` // 同槽位多类任务错峰基础间隔
+	TaskAccountDelayDur     time.Duration `json:"-"` // 后台任务账号间基础间隔
+	TaskAccountJitterDur    time.Duration `json:"-"` // 后台任务账号间随机附加间隔上限
+	ExpiringSoonDur         time.Duration `json:"-"`
 	// CostExploreIntervalDur 解析后的 costTier 探索窗口（issue #136）；0 = 关停。
 	CostExploreIntervalDur time.Duration `json:"-"`
 	// InFlightWaitDur 解析后的排队等空位上限；0 = 不等。
@@ -376,6 +403,11 @@ func Default() *Config {
 	// 出现就尊重它的值，没出现才补 true（见 Schedule.set 与 normalize 的 schedule 段）。
 	c.Schedule.BalanceRefreshMinutes = 5
 	c.Schedule.LivenessMinutes = 30
+	c.Schedule.KeepaliveRenewBefore = "168h"
+	c.Schedule.TaskSlotJitter = "5m"
+	c.Schedule.TaskKindStagger = "10s"
+	c.Schedule.TaskAccountDelay = "2s"
+	c.Schedule.TaskAccountJitter = "3s"
 	c.Upstream.TimeoutSeconds = 120
 	// TLSFingerprint 缺省 true（伪装官方客户端的 TLS 指纹）；键缺席保留 true，显式 false 才关。
 	c.Upstream.TLSFingerprint = true
@@ -826,10 +858,41 @@ func (c *Config) normalize() error {
 		}
 		c.LivenessInterval = time.Duration(c.Schedule.LivenessMinutes) * time.Minute
 	}
+	// 定时保活提前续期窗口与后台任务节流：空值回落默认，"0" 合法表示关闭，负值与非法语法 fail fast。
+	for _, item := range []struct {
+		raw   *string
+		dst   *time.Duration
+		def   string
+		field string
+	}{
+		{&c.Schedule.KeepaliveRenewBefore, &c.KeepaliveRenewBeforeDur, "168h", "schedule.keepalive_renew_before"},
+		{&c.Schedule.TaskSlotJitter, &c.TaskSlotJitterDur, "5m", "schedule.task_slot_jitter"},
+		{&c.Schedule.TaskKindStagger, &c.TaskKindStaggerDur, "10s", "schedule.task_kind_stagger"},
+		{&c.Schedule.TaskAccountDelay, &c.TaskAccountDelayDur, "2s", "schedule.task_account_delay"},
+		{&c.Schedule.TaskAccountJitter, &c.TaskAccountJitterDur, "3s", "schedule.task_account_jitter"},
+	} {
+		if strings.TrimSpace(*item.raw) == "" {
+			*item.raw = item.def
+		}
+		d, perr := time.ParseDuration(strings.TrimSpace(*item.raw))
+		if perr != nil {
+			return fmt.Errorf("%s: %w", item.field, perr)
+		}
+		if d < 0 {
+			return fmt.Errorf("%s: 负时长 %q 无意义", item.field, *item.raw)
+		}
+		*item.dst = d
+	}
+	if c.TaskSlotJitterDur > 55*time.Minute {
+		return fmt.Errorf("schedule.task_slot_jitter: 上限 55m（避免跨过下一整点槽位），收到 %q", c.Schedule.TaskSlotJitter)
+	}
 	if err := c.validateScheduleHours(); err != nil {
 		return err
 	}
 	if err := c.normalizeModelRoutes(); err != nil {
+		return err
+	}
+	if err := c.normalizeModelsBlocked(); err != nil {
 		return err
 	}
 	if err := c.normalizeDNSServers(); err != nil {
@@ -872,7 +935,6 @@ func (m *crossRealmMode) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// normalizeModelRoutes 去掉两端空白并校验：match、target 都不能为空，target 不能带通配。
 // parseDurationOr 解析时长；空值或非正值用 def（def 须是合法时长）。
 func parseDurationOr(s, def string) (time.Duration, error) {
 	if s != "" {
@@ -911,17 +973,112 @@ func (c *Config) normalizeDNSServers() error {
 	return nil
 }
 
+const modelRouteTargetsMax = 16
+
+// normalizeModelRoutes 去掉两端空白并校验：match 与目标不能为空，单 * 通配合法，规整渠道前缀大小写。
 func (c *Config) normalizeModelRoutes() error {
 	for i := range c.ModelRoutes {
 		rt := &c.ModelRoutes[i]
 		rt.Match, rt.Target = strings.TrimSpace(rt.Match), strings.TrimSpace(rt.Target)
-		if rt.Match == "" || rt.Target == "" {
-			return fmt.Errorf("model_routes[%d]: match 和 target 都不能为空", i)
+		if rt.Target != "" {
+			if pt, native, explicit := targets.ParseFold(rt.Target); explicit && strings.TrimSpace(native) != "" {
+				rt.Target = targets.Public(pt, native)
+			}
 		}
-		if strings.Contains(rt.Target, "*") {
-			return fmt.Errorf("model_routes[%d]: target %q 不能带 *", i, rt.Target)
+		var list []string
+		for _, raw := range rt.Targets {
+			t := strings.TrimSpace(raw)
+			if t == "" {
+				continue
+			}
+			if pt, native, explicit := targets.ParseFold(t); explicit && strings.TrimSpace(native) != "" {
+				t = targets.Public(pt, native)
+			}
+			if !slices.Contains(list, t) {
+				list = append(list, t)
+			}
+		}
+		if len(list) > 0 && rt.Target != "" && rt.Target != list[0] {
+			return fmt.Errorf("model_routes[%d]: target 与 targets 不能同时指定不同目标", i)
+		}
+		if len(list) == 0 && rt.Target != "" {
+			list = []string{rt.Target}
+		}
+		if rt.Match == "" || len(list) == 0 {
+			return fmt.Errorf("model_routes[%d]: match 和目标模型都不能为空", i)
+		}
+		if strings.IndexFunc(rt.Match, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("model_routes[%d]: match %q 不能有空白字符", i, rt.Match)
+		}
+		if _, native, explicit := targets.ParseFold(rt.Match); explicit && strings.TrimSpace(native) == "" {
+			return fmt.Errorf("model_routes[%d]: match %q 渠道前缀后缺少模型名", i, rt.Match)
+		}
+		if len(list) > modelRouteTargetsMax {
+			return fmt.Errorf("model_routes[%d]: 候选目标最多 %d 个", i, modelRouteTargetsMax)
+		}
+		matchStars := glob.CountStars(rt.Match)
+		for _, t := range list {
+			if strings.IndexFunc(t, unicode.IsSpace) >= 0 {
+				return fmt.Errorf("model_routes[%d]: target %q 不能有空白字符", i, t)
+			}
+			if _, native, explicit := targets.ParseFold(t); explicit && strings.TrimSpace(native) == "" {
+				return fmt.Errorf("model_routes[%d]: target %q 渠道前缀后缺少模型名", i, t)
+			}
+			if starIdx := strings.IndexByte(t, '*'); starIdx >= 0 {
+				if matchStars != 1 {
+					return fmt.Errorf("model_routes[%d]: match 未包含单个 * 时 target %q 不能带 *", i, t)
+				}
+				if glob.CountStars(t) > 1 {
+					return fmt.Errorf("model_routes[%d]: target %q 最多只能带一个 *", i, t)
+				}
+				if strings.Contains(t[starIdx:], ":") {
+					return fmt.Errorf("model_routes[%d]: target %q 中的 * 不能用于通配渠道前缀", i, t)
+				}
+			}
+		}
+		if len(list) == 1 {
+			rt.Target, rt.Targets = list[0], nil
+		} else {
+			rt.Target, rt.Targets = "", list
 		}
 	}
+	return nil
+}
+
+const (
+	modelsBlockedItemMax = 128
+	modelsBlockedMax     = 200
+)
+
+func (c *Config) normalizeModelsBlocked() error {
+	if len(c.Models.Blocked) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.Models.Blocked))
+	for i, raw := range c.Models.Blocked {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if strings.IndexFunc(m, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("models.blocked[%d]: %q 不能有空白字符", i, m)
+		}
+		if len(m) > modelsBlockedItemMax {
+			return fmt.Errorf("models.blocked[%d]: %q 最长 %d 个字符", i, m, modelsBlockedItemMax)
+		}
+		target, native, explicit := targets.Parse(m)
+		if !explicit || native == "" {
+			return fmt.Errorf("models.blocked[%d]: %q 必须带渠道前缀（如 global:gpt-* 或 traework:cn:glm-5.4）", i, m)
+		}
+		canon := targets.Public(target, native)
+		if !slices.ContainsFunc(out, func(x string) bool { return strings.EqualFold(x, canon) }) {
+			out = append(out, canon)
+		}
+	}
+	if len(out) > modelsBlockedMax {
+		return fmt.Errorf("models.blocked: 最多填 %d 条", modelsBlockedMax)
+	}
+	c.Models.Blocked = out
 	return nil
 }
 

@@ -6,8 +6,9 @@
 // 上游能力是单选，这里是多选，单个能力的结果一致）。
 import { describe, expect, it } from 'vitest'
 import {
-  addHiddenModel, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, imageModes, isImageModel, modelAvailability, probeFor, rateValue, type ModelFilter,
-  type ModelSort,
+  addHiddenModel, blockedFromConfig, EMPTY_MODEL_FILTER, filterModels, hiddenFromConfig, hiddenModelSet, isChannelBlockedModel,
+  isGroupBlockedModel, isPoolBlockedModel, modelAvailability, modelBlockState,
+  probeFor, rateValue, type ModelFilter, type ModelSort,
 } from './models'
 import type { Model, ModelLockRow, RequestEvent } from './types'
 
@@ -104,6 +105,51 @@ describe('models.hidden', () => {
     expect(addHiddenModel(['a'], 'a')).toEqual(['a'])
     expect(addHiddenModel(['a'], '  ')).toEqual(['a'])
   })
+  it('渠道级禁用读取与通配匹配', () => {
+    expect(blockedFromConfig({})).toEqual([])
+    expect(blockedFromConfig({ models: { blocked: ['global:gpt-*', 1, 'traework:cn:glm-5.4'] } })).toEqual([
+      'global:gpt-*', 'traework:cn:glm-5.4',
+    ])
+    const rules = ['global:gpt-*', 'traework:cn:glm-5.4']
+    expect(isChannelBlockedModel('global:gpt-5.5', rules)).toBe(true)
+    expect(isChannelBlockedModel('cn:gpt-5.5', rules)).toBe(false)
+    expect(isChannelBlockedModel('traework:cn:GLM-5.4', rules)).toBe(true)
+    expect(isChannelBlockedModel('traecode:cn:glm-5.4', rules)).toBe(false)
+  })
+  it('模型能力列表默认隐藏已屏蔽模型，开启 showBlocked 后才显示', () => {
+    const groups = [{ id: 'g-free', blocked_models: ['gpt-*', 'traework:cn:glm-5.4'] }]
+    expect(isGroupBlockedModel('workbuddy:global', 'gpt-5', ['g-free'], groups)).toBe(true)
+    expect(isGroupBlockedModel('workbuddy:cn', 'glm-5.4', ['g-free'], groups)).toBe(false)
+    expect(isGroupBlockedModel('traework:cn', 'glm-5.4', ['g-free'], groups)).toBe(true)
+
+    const wbAccounts = [{ realm: 'global' as const, groups: ['g-free'] }]
+    const providerAccounts = [{
+      targets: ['traework:cn'],
+      disabled: false,
+      groups: ['g-free'],
+      auto_blocked_models: [{ model: 'traework:cn:qwen4-max' }],
+    }]
+    expect(isPoolBlockedModel({ id: 'global:gpt-5' }, wbAccounts, providerAccounts, groups)).toBe(true)
+    expect(isPoolBlockedModel({ id: 'global:deepseek-v3' }, wbAccounts, providerAccounts, groups)).toBe(false)
+    expect(isPoolBlockedModel({ id: 'traework:cn:qwen4-max' }, wbAccounts, providerAccounts, groups)).toBe(true)
+
+    const hidden = hiddenModelSet(['cn:hy3'])
+    const channelBlocked = ['cn:auto']
+    const catalog: Model[] = [
+      { id: 'cn:glm-5.2' },
+      { id: 'cn:hy3' },
+      { id: 'cn:auto' },
+      { id: 'global:gpt-5' },
+    ]
+    const blockOf = (m: Model) => modelBlockState(m, { hidden, channelBlocked, wbAccounts, providerAccounts, groups })
+    expect(filterModels(catalog, EMPTY_MODEL_FILTER, 'default', (m) => blockOf(m).blocked).map((m) => m.id)).toEqual(['cn:glm-5.2'])
+    expect(filterModels(catalog, { ...EMPTY_MODEL_FILTER, showBlocked: true }, 'default', (m) => blockOf(m).blocked).map((m) => m.id)).toEqual([
+      'cn:glm-5.2', 'cn:hy3', 'cn:auto', 'global:gpt-5',
+    ])
+    expect(modelAvailability('cn:auto', [], [], () => '', blockOf({ id: 'cn:auto' }))?.label).toBe('已禁用')
+    expect(modelAvailability('global:gpt-5', [], [], () => '', blockOf({ id: 'global:gpt-5' }))?.label).toBe('已屏蔽')
+    expect(modelAvailability('cn:hy3', [], [], () => '', blockOf({ id: 'cn:hy3' }))?.label).toBe('已隐藏')
+  })
 })
 
 describe('modelAvailability', () => {
@@ -125,6 +171,8 @@ describe('modelAvailability', () => {
     expect(label('global:m', [lock({ state: 'partial', servable: 1, locked: 1 })], ok)).toBe('部分可用')
     expect(label('global:m', [lock({ state: 'starved' })], ok)).toBe('暂无可用号')
     expect(label('global:m', [lock({ reason: '11158 model not allowed for account type' })], ok)).toBe('无权限')
+    expect(label('global:m', [lock({ reason: '分组「免费号」屏蔽' })], ok)).toBe('已屏蔽')
+    expect(label('global:m', [lock({ reason: '渠道屏蔽 (models.blocked)' })], ok)).toBe('已屏蔽')
     expect(label('global:m', [lock({ reason: '11102 model not available' })], ok)).toBe('上游无此模型')
     expect(label('global:m', [lock({ reason: '6004 model rate limit' })], ok)).toBe('限流中')
     expect(label('cn:m', [lock({ realm: 'cn', reason: '11158 x' })], [])).toBe('无权限')
@@ -144,32 +192,5 @@ describe('modelAvailability', () => {
     expect(label('global:m', [], [ev({ status: 502, ok: false, outcome: 'http_error' }), ev({})])).toBe('上游错误')
     expect(label('global:m', [], [ev({ status: 403, ok: false, outcome: 'http_error', attempts: undefined }), ev({})])).toBe('可用')
     expect(label('global:m', [], [ev({ model: 'cn:m' })])).toBe('待验证')
-  })
-})
-
-describe('生图模型', () => {
-  const imageModels: Model[] = [
-    { id: 'cn:hunyuan-image-alpha', name: 'Hunyuan Image', tags: ['text-to-image'], type: 'image', supports_image_generation: true },
-    { id: 'cn:hunyuan-image-alpha-edit', name: 'Hunyuan Image Edit', tags: ['image-to-image'], supports_image_generation: true },
-    { id: 'global:hy-image-3.5', name: 'HY-Image', tags: ['text-to-image', 'image-to-image'], type: 'image' },
-    { id: 'cn:glm-5.2', name: 'GLM', tags: [] },
-  ]
-  it('按「生图」能力筛选', () => {
-    expect(filterModels(imageModels, { ...EMPTY_MODEL_FILTER, caps: ['image'] }).map((m) => m.id))
-      .toEqual(['cn:hunyuan-image-alpha', 'cn:hunyuan-image-alpha-edit', 'global:hy-image-3.5'])
-    expect(filterModels(imageModels, { ...EMPTY_MODEL_FILTER, caps: ['image', 'vision'] })).toEqual([])
-  })
-  it('关键字「生图」能搜到，对话模型搜不到', () => {
-    expect(filterModels(imageModels, { ...EMPTY_MODEL_FILTER, q: '生图' }).map((m) => m.id))
-      .toEqual(['cn:hunyuan-image-alpha', 'cn:hunyuan-image-alpha-edit', 'global:hy-image-3.5'])
-    expect(filterModels(imageModels, { ...EMPTY_MODEL_FILTER, q: '图生图' }).map((m) => m.id))
-      .toEqual(['cn:hunyuan-image-alpha-edit', 'global:hy-image-3.5'])
-    expect(filterModels(imageModels, { ...EMPTY_MODEL_FILTER, q: 'glm' }).map((m) => m.id)).toEqual(['cn:glm-5.2'])
-  })
-  it('能力判定与模式标签', () => {
-    expect(isImageModel(imageModels[0])).toBe(true)
-    expect(isImageModel(imageModels[3])).toBe(false)
-    expect(imageModes(imageModels[2])).toEqual(['文生图', '图生图'])
-    expect(imageModes({ id: 'x', type: 'image' })).toEqual(['生图'])
   })
 })

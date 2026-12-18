@@ -7,7 +7,7 @@ package targets
 
 import "strings"
 
-var All = []string{"workbuddy:cn", "workbuddy:global", "traework:cn", "traecode:cn", "qoder:cn", "qoder:global"}
+var All = []string{"workbuddy:cn", "workbuddy:global", "traework:cn", "traecode:cn", "qoder:cn", "qoder:global", "raccoon:cn"}
 
 func Valid(target string) bool {
 	for _, v := range All {
@@ -30,6 +30,22 @@ func Parse(model string) (target, native string, explicit bool) {
 	for _, region := range []string{"cn", "global"} {
 		if strings.HasPrefix(model, region+":") {
 			return "workbuddy:" + region, strings.TrimPrefix(model, region+":"), true
+		}
+	}
+	return "", model, false
+}
+
+// ParseFold 不区分大小写识别已注册渠道前缀，保留原生模型 ID 的原始大小写（供大小写不敏感的模型路由匹配与配置校验使用）。
+func ParseFold(model string) (target, native string, explicit bool) {
+	lower := strings.ToLower(model)
+	for _, t := range All {
+		if strings.HasPrefix(lower, t+":") {
+			return t, model[len(t)+1:], true
+		}
+	}
+	for _, region := range []string{"cn", "global"} {
+		if strings.HasPrefix(lower, region+":") {
+			return "workbuddy:" + region, model[len(region)+1:], true
 		}
 	}
 	return "", model, false

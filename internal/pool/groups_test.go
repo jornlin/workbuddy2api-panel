@@ -162,6 +162,14 @@ func TestPriorityTiers(t *testing.T) {
 	if uids := p.WeightedAvailableUIDsForModelRealm("kimi-k3", "", nil); len(uids) != 2 {
 		t.Fatalf("都触底时会话候选不分层: %v", uids)
 	}
+	// 负数优先级（-1）可直接提权到所有默认 0 的号之前，无需改动其余默认号。
+	p.SetCredits("main", 1000, 0)
+	p.SetCredits("backup", 1000, 0)
+	p.SetPriority("main", 0)
+	p.SetPriority("backup", -1)
+	if got := pickN("glm-5.2"); got["backup"] != 20 {
+		t.Fatalf("负优先级号应先于默认 0 号被选中: %v", got)
+	}
 }
 
 // TestSessionCandidatesTierAndSkip 会话候选（续用、分配、换号回用过的号）只有最高那层，skip 里的号不算。
@@ -193,14 +201,89 @@ func TestGroupsPersist(t *testing.T) {
 	p.Add(&auth.Auth{UID: "u1"})
 	g, _ := p.CreateGroup("主力", "常用")
 	p.SetAccountGroups("u1", []string{g.ID})
-	p.SetPriority("u1", 3)
+	p.SetPriority("u1", -10)
 	p.mu.Lock()
 	p.saveLocked()
 	p.mu.Unlock()
 	p2 := New(fp)
 	gs := p2.Groups()
 	st, _ := p2.Status("u1")
-	if len(gs) != 1 || gs[0].ID != g.ID || gs[0].Name != "主力" || gs[0].Note != "常用" || !gs[0].CreatedAt.Equal(g.CreatedAt) || gs[0].Accounts != 1 || !slices.Equal(st.Groups, []string{g.ID}) || st.Priority != 3 {
+	if len(gs) != 1 || gs[0].ID != g.ID || gs[0].Name != "主力" || gs[0].Note != "常用" || !gs[0].CreatedAt.Equal(g.CreatedAt) || gs[0].Accounts != 1 || !slices.Equal(st.Groups, []string{g.ID}) || st.Priority != -10 {
 		t.Fatalf("重启后 groups=%+v status=%+v", gs, st)
+	}
+}
+
+// TestGroupBlockedModelsAndRoutableCheck 分组与渠道级模型屏蔽：裸通配拦全渠道、渠道前缀只拦对应渠道，持久化落盘；
+// HasRoutableAccountForModel 过滤整池确定性拒接，但不因临时 6004 冷却隐藏模型。
+func TestGroupBlockedModelsAndRoutableCheck(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "state.json")
+	p := New(fp)
+	p.Add(&auth.Auth{UID: "cn-free", Domain: "www.codebuddy.cn"})
+	p.Add(&auth.Auth{UID: "gl-pro", Domain: "www.workbuddy.ai"})
+
+	g, err := p.CreateGroupWithBlocked("免费组", "不接高阶模型", []string{"GPT-5*", "traework:cn:glm-*", "cn:deepseek-*"})
+	if err != nil {
+		t.Fatalf("CreateGroupWithBlocked: %v", err)
+	}
+	p.SetAccountGroups("cn-free", []string{g.ID})
+
+	// UpdateGroup 不动已有 blocked_models；UpdateGroupWithBlocked 整份替换。
+	if kept, err := p.UpdateGroup(g.ID, "免费组", "改备注"); err != nil || len(kept.BlockedModels) != 3 {
+		t.Fatalf("UpdateGroup = %+v %v", kept, err)
+	}
+	_, _, blockedCN := p.GroupBlocksModel([]string{g.ID}, "workbuddy:cn", "gpt-5.5")
+	_, _, blockedQoder := p.GroupBlocksModel([]string{g.ID}, "qoder:cn", "gpt-5.5")
+	if !blockedCN || !blockedQoder {
+		t.Fatal("裸通配 gpt-5* 应拦截所有渠道")
+	}
+	_, _, blockedTrae := p.GroupBlocksModel([]string{g.ID}, "traework:cn", "glm-5.2")
+	_, _, blockedWB := p.GroupBlocksModel([]string{g.ID}, "workbuddy:cn", "glm-5.2")
+	if !blockedTrae || blockedWB {
+		t.Fatal("traework:cn:glm-* 不应误拦 workbuddy:cn")
+	}
+	_, _, blockedDeepCN := p.GroupBlocksModel([]string{g.ID}, "workbuddy:cn", "deepseek-r1")
+	_, _, blockedDeepGL := p.GroupBlocksModel([]string{g.ID}, "workbuddy:global", "deepseek-r1")
+	if !blockedDeepCN || blockedDeepGL {
+		t.Fatal("cn:deepseek-* 应只拦 workbuddy:cn")
+	}
+
+	// 选号：cn-free 因分组规则不接 gpt-5.5，但照常接 glm-5.2。
+	if got := p.PickExcludingForRealm(nil, "gpt-5.5", "cn"); got != nil {
+		t.Fatalf("cn-free 应被分组屏蔽拦掉，got %+v", got)
+	}
+	if got := p.PickExcludingForRealm(nil, "glm-5.2", "cn"); got == nil || got.UID != "cn-free" {
+		t.Fatalf("glm-5.2 应选到 cn-free，got %+v", got)
+	}
+
+	// HasRoutableAccountForModel：限定免费组时 gpt-5.5 无可路由号（canServe=false），glm-5.2 有（canServe=true）；
+	// 即便 cn-free 处于 6004 临时软冷却，glm-5.2 仍算可路由（不在 /v1/models 里闪烁消失）。
+	if has, can := p.HasRoutableAccountForModel("cn", "gpt-5.5", []string{g.ID}); !has || can {
+		t.Fatalf("被分组屏蔽的模型不应算可路由: has=%v can=%v", has, can)
+	}
+	p.Cooldown("cn-free", CoolSoft, 10*time.Minute, "6004 rate limit")
+	if has, can := p.HasRoutableAccountForModel("cn", "glm-5.2", []string{g.ID}); !has || !can {
+		t.Fatalf("6004 临时软冷却不应导致模型从目录消失: has=%v can=%v", has, can)
+	}
+	p.Revive("cn-free")
+
+	// 渠道级屏蔽钩子：拦掉 global:gpt-* 后国际版不再选号、也不算可路由。
+	p.SetChannelBlocked(func(target, model string) bool {
+		return target == "workbuddy:global" && model == "gpt-5.5"
+	})
+	if got := p.PickExcludingForRealm(nil, "gpt-5.5", "global"); got != nil {
+		t.Fatalf("渠道级屏蔽后不应选到国际版号: %+v", got)
+	}
+	if has, can := p.HasRoutableAccountForModel("global", "gpt-5.5", nil); !has || can {
+		t.Fatalf("渠道级屏蔽后 HasRoutableAccountForModel canServe 应为 false: has=%v can=%v", has, can)
+	}
+
+	// 重启持久化验证。
+	p.mu.Lock()
+	p.saveLocked()
+	p.mu.Unlock()
+	p2 := New(fp)
+	gs := p2.Groups()
+	if len(gs) != 1 || !slices.Equal(gs[0].BlockedModels, []string{"GPT-5*", "traework:cn:glm-*", "cn:deepseek-*"}) {
+		t.Fatalf("重启后分组 BlockedModels 丢失: %+v", gs)
 	}
 }

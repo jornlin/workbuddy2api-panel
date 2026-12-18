@@ -68,18 +68,17 @@ func (p *Panel) proxyAccountsAndView() (proxies.View, map[string]proxies.Account
 	for _, pl := range view.Pools {
 		poolNames[pl.ID] = pl.Name
 	}
+	proxyByID := make(map[string]*proxies.ProxyView, len(view.Proxies))
+	for i := range view.Proxies {
+		proxyByID[view.Proxies[i].ID] = &view.Proxies[i]
+	}
 	for _, a := range p.cfg.Providers.List() {
 		account := proxies.AccountView{Proxy: a.ProxyID, Manual: a.ProxyID != ""}
 		if a.ProxyID == "" && view.Settings.RequireBound {
 			account.Blocked = "只允许使用已绑定代理的账号"
 		}
 		if a.ProxyID != "" {
-			account.Blocked = "绑定的代理已不存在，请重新绑定"
-			for i := range view.Proxies {
-				px := &view.Proxies[i]
-				if px.ID != a.ProxyID {
-					continue
-				}
+			if px, ok := proxyByID[a.ProxyID]; ok {
 				px.PlatformAccounts = append(px.PlatformAccounts, a.ID)
 				account.ProxyName = px.Name
 				account.Pool = px.Pool
@@ -87,11 +86,11 @@ func (p *Panel) proxyAccountsAndView() (proxies.View, map[string]proxies.Account
 				if e := px.Health.Exit; e != nil {
 					account.ExitIP, account.ExitGeo = e.IP, e.Geo()
 				}
-				account.Blocked = ""
 				if !px.Usable {
 					account.Blocked = "绑定的代理不可用或已到期"
 				}
-				break
+			} else {
+				account.Blocked = "绑定的代理已不存在，请重新绑定"
 			}
 		}
 		if account.Blocked != "" {
@@ -111,7 +110,7 @@ func (p *Panel) proxiesList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"view": view, "accounts": accounts})
 }
 
-// proxyImportInput 批量导入：一行一个代理；Scheme 没写协议的行按什么算（http / socks5）；Pool 导入到哪个
+// proxyImportInput 批量导入：一行一个代理；Scheme 没写协议的行按什么算（http / socks5 / socks5h）；Pool 导入到哪个
 // 池；ExpiresAt 这批代理的到期时间（可空）。
 type proxyImportInput struct {
 	Text      string     `json:"text"`
@@ -189,6 +188,25 @@ func (p *Panel) proxiesTestAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": p.cfg.Proxies.TestAll()})
+}
+
+// proxiesSwitchScheme POST /panel/api/proxies/scheme {ids, scheme}：批量把选中的 socks5/socks5h 代理
+// 切为本地解析（socks5）或代理解析（socks5h），保留原密码并立即重测。
+func (p *Panel) proxiesSwitchScheme(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs    []string `json:"ids"`
+		Scheme string   `json:"scheme"`
+	}
+	if !p.proxiesReady(w) || !decodeProxyBody(w, r, &in) {
+		return
+	}
+	updated, skipped, err := p.cfg.Proxies.SwitchSOCKSScheme(in.IDs, in.Scheme)
+	if err != nil {
+		writeProxyErr(w, err)
+		return
+	}
+	log.Printf("panel: 批量切换代理协议为 %s（修改 %d 个，跳过 %d 个）", in.Scheme, updated, skipped)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated, "skipped": skipped})
 }
 
 // proxiesDelete POST /panel/api/proxies/delete {ids}：删代理，绑在上面的号改绑到同池别的代理（没有空位就等）。

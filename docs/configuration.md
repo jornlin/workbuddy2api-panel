@@ -85,12 +85,17 @@
 | `schedule.travel_hours` | `[9, 21]` | 猫猫旅行：领养 / 派出 / 领奖 |
 | `schedule.activity_hours` | `[10]` | 对话活跃上报（点亮连登、解锁领养） |
 | `schedule.keepalive_hours` | `[22]` | 刷新 token 保活 |
+| `schedule.keepalive_renew_before` | `168h` | 定时保活提前续期窗口（默认 7 天）：定时保活仅刷新距过期不足此时长或无到期时间的账号，避免对 30 天令牌每天无条件轮换；`"0"` = 每次定时保活均全量强制刷新。面板手动「全部保活」不受此窗口限制 |
 | `schedule.blackcat_hours` | `[23]` | 夜猫子任务补足 |
 | `schedule.<任务>_enabled` | `true` | 每类任务各自的开关：`checkin` / `growth` / `travel` / `activity` / `keepalive` / `blackcat` |
 | `schedule.balance_refresh_enabled` | `true` | 后台周期刷新全部账号余额 |
 | `schedule.balance_refresh_minutes` | `5` | 余额刷新间隔（分钟） |
 | `schedule.liveness_enabled` | `true` | 定时测活：给整个号在限流冷却、熔断中的号发一条最短的真实对话，测通就提前恢复（见[测活](panel.md#测活)） |
 | `schedule.liveness_minutes` | `30` | 定时测活间隔（分钟） |
+| `schedule.task_slot_jitter` | `5m` | 任务启动随机延迟上限（上限 `55m`，`"0"` = 准点固定）：整点任务到点后在 `[0, task_slot_jitter]` 随机延迟启动；后台余额刷新与定时测活每轮也附加不超过自身间隔的随机抖动 |
+| `schedule.task_kind_stagger` | `10s` | 同整点槽位命中多类任务（如 09:00 签到与旅行）时按序错开的基础间隔（`"0"` = 不错峰） |
+| `schedule.task_account_delay` | `2s` | 后台任务逐号执行的基础间隔（覆盖签到、连登管家、保活、旅行、活跃上报、夜猫子、后台余额与定时测活；`"0"` = 不停顿） |
+| `schedule.task_account_jitter` | `3s` | 账号间随机附加间隔上限（`"0"` = 固定间隔），实际每号等待 `[task_account_delay, task_account_delay + task_account_jitter]`，默认 2s–5s 随机 |
 | `schedule.include_disabled_in_tasks` | `false` | 让签到、活跃上报、保活、余额刷新对**已禁用**账号也执行（禁用账号仍不参与选号） |
 
 注意：`*_hours` 写空数组或 `null` 表示「未配置，用默认值」，**不是关闭**；关闭请用对应的 `*_enabled: false`。关闭时小时配置原样保留，改回 `true` 即恢复。小时必须是 0–23，非法值启动即报错。
@@ -110,10 +115,8 @@
 | `upstream.header_timeout_seconds` | 同 `timeout_seconds` | 聊天请求等到首字节的上限 |
 | `upstream.idle_timeout_seconds` | `300` | 聊天流中途无数据的上限 |
 | `upstream.user_agent` | 空 | 出站 User-Agent 整体覆盖（任务中心的桌面端上报、外观设置、专家列表除外）。空 = 按请求的来源取官方的 UA：对话、模型目录由桌面端内置的 CLI 发，形如 `WorkBuddy/<client_version> <应用名>/<client_version> CLI/<cli_version>`；联网搜索也由内置 CLI 发，但不经它的请求框架，是 `CLI/<client_version>`；登录、刷新令牌、上报由桌面端后台服务发，两段都是应用名：`<应用名>/<client_version> <应用名>/<client_version> CLI/<cli_version>`；积分、签到由后台服务另用 axios 发，是 `axios/1.16.1`；成长中心、积分补偿、新手礼包、试用只在官网网页上调，用 Mac 上 Chrome 的 UA。应用名国内版是 `WorkBuddy`，国际版是 `workbuddy-ai` |
-| `upstream.client_version` | 空（国内版 `5.11.3`，国际版 `5.11.7`） | UA、`X-IDE-Version` 与 `X-Client-Version` 里的桌面端版本；填了就两个域都用这个值 |
-| `upstream.cli_version` | 空（两域均为 `2.176.0`） | UA 里 `CLI/` 段与 `extra_vars.harnessMetadata.harnessVersion` 的版本，是各域桌面端内置 CLI 的版本；填了就两个域都用这个值。联网搜索的 UA 例外：官方在那里写的是桌面端版本（`client_version`） |
-| `upstream.image_base_cn` | 空（`https://copilot.tencent.com`） | 国内版生图接口 base（`/v2/images/*`）。空 = 官方桌面端 product.endpoint |
-| `upstream.image_base_global` | 空（`https://www.codebuddy.ai`） | 国际版生图接口 base。空 = 官方桌面端 product.endpoint |
+| `upstream.client_version` | 空（国内版 `5.13.1`，国际版 `5.12.5`） | UA、`X-IDE-Version` 与 `X-Client-Version` 里的桌面端版本；填了就两个域都用这个值 |
+| `upstream.cli_version` | 空（国内版 `2.185.0`，国际版 `2.181.0`） | UA 里 `CLI/` 段与 `extra_vars.harnessMetadata.harnessVersion` 的版本，是各域桌面端内置 CLI 的版本；填了就两个域都用这个值。联网搜索的 UA 例外：官方在那里写的是桌面端版本（`client_version`） |
 | `upstream.client_name` | 空（= `WorkBuddy`） | 对话请求的归属头。空或 `WorkBuddy` 时按官方桌面端发送 `X-Agent-Purpose`、`X-IDE-Name`、`X-IDE-Type`、`X-IDE-Version`，并对第一方桌面请求发送 `X-Client-Version`、`X-Client-Platform`、`X-Client-Product`；配 `SaaS` 是旧行为，不发这几组头（联网搜索同样不带 `X-IDE-*` 与 `X-Client-*`），积分、签到这类请求不带 UA。`X-Product` 不受这项影响，带它的请求和官方一样固定为 `SaaS` |
 | `upstream.device_token` | 空 | 设备风控头 `X-Device-Token` 的全局兜底值；单个凭证文件里的 `device_token` 优先。签到、登录的发起授权，以及对话都带（对话只在填了才带——网关在 Linux 做不出真令牌，没填就不发），见[官方客户端对照](official-client.md#几类请求) |
 | `upstream.device_token_file` | 空 | 从文件读取 device token（5 分钟缓存），优先级低于前两者 |
@@ -140,7 +143,6 @@
 | `pool.max_tpm` | `0` | 国内版 WorkBuddy 单账号最近 60 秒累计 Token 上限（按上游返回的真实 `usage` 事后记账），到了就当这个号忙，换号或排队；`0` = 不限，见[网关与选号](gateway.md#选号策略) |
 | `pool.max_tpm_global` | `0` | 国际版 WorkBuddy 单账号最近 60 秒累计 Token 上限，只管国际版的号，不回落到 `pool.max_tpm`；`0` = 不限 |
 | `pool.in_flight_wait` | `30s` | 能接请求的号在途都满、每分钟请求数或每分钟 Token 数到上限时，请求最多排队等多久空位，等满才回 503，见[网关与选号](gateway.md#选号策略)。`0` = 不等。Trae／Qoder 的本地账号等位也使用此值，队满与上游排队见[多平台上游](multi-platform.md) |
-| `pool.sticky_busy_wait` | `10s` | 会话粘性绑定号在途满时，请求为绑定号等待的上限（超过才换号）。换号会让按号缓存的模型（deepseek）整段前缀作废、命中率骤降，默认 10s；`0` = 不等直接换号 |
 | `pool.cross_realm` | `off` | 跨域负载均衡：`off` 关闭、`merge` 合池、`cn_first` 国内版优先；老配置的 `true` 读成 `merge`、`false` 读成 `off`，见[网关与选号](gateway.md#跨域负载均衡) |
 | `pool.credit_floor` | `0` | 积分保底：余额低于该值的账号不再接实测收费的模型；`0` = 关闭 |
 | `pool.prefer_expiring` | `true` | 有积分快过期的账号选号权重 ×3，优先把快过期的积分用掉 |
@@ -156,28 +158,46 @@
 
 ### 模型路由
 
-`model_routes` 是一个有序数组，每条 `{"match": "...", "target": "..."}`：客户端发来的模型名不在上游目录里时，从上往下找第一条 `match` 匹配的规则，改用它的 `target`。只认 `*` 通配，不区分大小写；带 `cn:` / `global:` 前缀的名字不改，`target` 可以带前缀。默认没有规则。完整行为见 [API 参考](api.md#模型路由)。
+`model_routes` 是一个有序数组，支持映射到**单个目标**（`"target"`）或**按顺序兜底的候选列表**（`"targets"`）：默认仅当客户端发来的模型名不在上游目录里时，从上往下找第一条 `match` 匹配的规则改用它的目标；为单条规则设置 `"override_catalog": true` 后，即使该模型名已存在于上游目录，也会按该规则锁定到指定渠道或有序候选池（例如同一国际版账号先走限量免费模型、限额后顺延收费 `-sg` 模型，或跨 WorkBuddy / Trae / Qoder 顺序兜底）。
+
+- 只认 `*` 通配，不区分大小写；当 `match` 中**恰好含 1 个 `*`** 时，目标中也允许写至多 1 个 `*`（不能通配渠道前缀），自动带入匹配到的原始大小写子串，用来剥离或重写外部前缀（如 `trae:*` → `["traecode:cn:*", "cn:*"]` 或 `["*"]`）。
+- 带 `cn:` / `global:` / `traework:cn:` / `qoder:cn:` 等已注册渠道前缀的请求，仅在规则自身的 `match` 也显式写了已注册前缀时才参与匹配；普通裸名规则绝不劫持客户端明确指定渠道的请求。面板单号与定时测活始终跳过路由。
+- 多目标候选池先跳过密钥无权、隐藏/禁用及协议能力不兼容（如带图请求跳过 Trae / Qoder、带工具请求跳过 `traework:cn`）的候选，优先挑选当前有空闲健康账号的候选；首包发出前遇到模型限额、无权限或上游临时故障时自动顺延下一候选（一次请求跨候选总出站尝试最多 6 次；首包已发出、请求超限 `11115` 或超时立即止损）。
+- 不含 `*` 通配的精确规则只要有至少一个候选目标对当前调用者可见，就会额外透出到 `GET /v1/models`（附带 `"routed_to"`，可见候选超过 1 个时另附 `"routed_targets"`）。默认没有规则。完整行为见 [API 参考](api.md#模型路由)。
 
 ```json
 "model_routes": [
-  {"match": "claude-*haiku*", "target": "deepseek-v4-flash"},
-  {"match": "claude-*", "target": "glm-5.2"}
+  {"match": "claude-*haiku*", "target": "deepseek-v4.1-flash"},
+  {"match": "claude-*", "target": "glm-5.2"},
+  {
+    "match": "deepseek-v4.1-flash",
+    "targets": [
+      "global:deepseek-v4.1-flash",
+      "traecode:cn:deepseek-v4.1-flash",
+      "global:deepseek-v4.1-flash-sg"
+    ],
+    "override_catalog": true
+  },
+  {"match": "trae:*", "targets": ["traecode:cn:*", "cn:*"]}
 ]
 ```
 
-`match`、`target` 不能为空，`target` 不能带 `*`，否则启动和面板保存都会报错。一般在面板「模型与档位 → 模型路由」里编辑，保存即生效。
+`match` 与目标不能为空，不能含空白字符，单条最多 16 个候选目标；`match` 不含单个 `*` 时目标不能带 `*`，否则启动和面板保存都会报错。一般在面板「模型与档位 → 模型路由」里编辑，保存即生效。
 
-### 隐藏模型
+### 隐藏模型与渠道级禁用
 
 `models.hidden` 可使用 `traecode:cn:模型名` 等完整新平台名称，裸名仍只作用于 WorkBuddy。`models.hidden` 是不对外的模型名单：`/v1/models` 不列，点名调用回 400 + `model_unavailable`。带 `cn:` / `global:` 前缀的只藏那个域，不带前缀的两个域都藏；精确匹配、区分大小写，不认通配。按经模型路由改写后实际发给上游的模型判，和客户端密钥的模型白名单叠加。默认为空。完整行为见 [API 参考](api.md#隐藏模型)。
 
+`models.blocked` 是**按渠道禁用**的模型名单：每项必须带已注册的渠道前缀（`cn:`、`global:`、`traework:cn:`、`traecode:cn:`、`qoder:cn:`、`qoder:global:`），支持 `*` 通配且不区分大小写。命中的渠道模型从 `/v1/models` 过滤，点名该渠道调用回 400 + `model_unavailable`；WorkBuddy 开启跨域合池时，只禁用其中一个域的模型后裸名请求会自动走未禁用的另一域。默认为空，在面板「模型与档位 → 渠道级禁用的模型」里编辑即刻生效。
+
 ```json
 "models": {
-  "hidden": ["glm-4.7", "global:gpt-5.5"]
+  "hidden": ["glm-4.7", "global:gpt-5.5"],
+  "blocked": ["global:deepseek-*", "traework:cn:claude-*"]
 }
 ```
 
-一般在面板「模型与档位 → 对外隐藏的模型」里编辑，加一项、删一项都立即生效。
+一般在面板「模型与档位」页编辑，加一项、删一项都立即生效。
 
 ### 会话粘性与 Redis
 
@@ -233,7 +253,7 @@
 
 | 变量 | 说明 |
 |---|---|
-| `HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`、`ALL_PROXY`、`all_proxy` | 代理地址，按这个顺序取第一个非空的。支持 `http://`、`https://`、`socks5://`、`socks5h://`，没写协议按 `http://`；要认证的把用户名密码写进地址，如 `http://user:pass@127.0.0.1:7890` |
+| `HTTPS_PROXY`、`https_proxy`、`HTTP_PROXY`、`http_proxy`、`ALL_PROXY`、`all_proxy` | 代理地址，按这个顺序取第一个非空的。支持 `http://`、`https://`、`socks5://`、`socks5h://`，没写协议按 `http://`；其中 `socks5://` 对齐 `curl` 由网关本地解析域名（IPv4 优先），`socks5h://` 交给代理解析。要认证的把用户名密码写进地址，如 `http://user:pass@127.0.0.1:7890` |
 | `NO_PROXY`、`no_proxy` | 不走代理的域名，逗号分隔：`*` 全部直连，`example.com` 连同子域，`.example.com` 只管子域 |
 
 - 隧道里照样伪装官方客户端的 TLS 指纹（`upstream.tls_fingerprint`），走不走代理上游看到的握手都一样。
@@ -244,7 +264,7 @@
 
 ## 热生效与写回规则
 
-- **立即生效**：`api_key`、`cooldown.soft_rate`、`features.*`、`logging.*`、`panel.*`、`pool.*`、`schedule.*`、`model_routes`、`models.hidden`。
+- **立即生效**：`api_key`、`cooldown.soft_rate`、`features.*`、`logging.*`、`panel.*`、`pool.*`、`schedule.*`、`model_routes`、`models.hidden`、`models.blocked`。
 - **需要重启**：`listen`、`auth_dir`、`state_file`、`dns_servers`、`server.read_timeout`、`upstream.*`、`prompt.*`、`upstash.*`、`session_sticky.*`。面板在保存后会提示具体是哪几项。
 - 代理池（代理、池和设置）不在 `config.json` 里，存在状态文件同目录的 `proxies.json`，在面板「代理」页改，保存即生效，见[按号代理与代理池](proxy.md#存放备份与日志)。
 - 面板写回配置时做**深合并 + 原子替换**：只更新表单里出现的键，你手写的其他键（包括程序不认识的键）原样保留。
