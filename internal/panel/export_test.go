@@ -46,6 +46,29 @@ func newIOPanel(t *testing.T, auths ...*auth.Auth) (*Panel, string) {
 	return New(Config{Version: "test", Pool: p, Upstream: up, AuthDir: dir}), dir
 }
 
+// postFileForm 与 postFile 相同，但可附加表单字段（如 verify=0 跳过导入验证）。
+func postFileForm(t *testing.T, p *Panel, path string, content []byte, form map[string]string) map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "accounts.json")
+	_, _ = fw.Write(content)
+	for k, v := range form {
+		_ = mw.WriteField(k, v)
+	}
+	_ = mw.Close()
+	req := httptest.NewRequest("POST", path, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("%s: code=%d body=%s", path, rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return out
+}
+
 func postFile(t *testing.T, p *Panel, path string, content []byte) map[string]any {
 	t.Helper()
 	var buf bytes.Buffer
@@ -159,7 +182,7 @@ func TestImportCockpitFormat(t *testing.T) {
 	]`)
 	for _, path := range []string{"/panel/api/import", "/panel/api/import/cockpit"} {
 		p, dir := newIOPanel(t)
-		out := postFile(t, p, path, file)
+		out := postFileForm(t, p, path, file, map[string]string{"verify": "0"})
 		if out["imported"] != float64(3) || out["skipped"] != float64(1) {
 			t.Fatalf("%s: %v", path, out)
 		}
@@ -214,12 +237,12 @@ func TestImportRejectsBadInput(t *testing.T) {
 		}
 	}
 
-	out := postFile(t, p, "/panel/api/import", []byte(`[
+	out := postFileForm(t, p, "/panel/api/import", []byte(`[
 		{"auth":{"accessToken":"at","refreshToken":""},"account":{"uid":"gw-1"}},
 		{"auth":{"accessToken":"at","refreshToken":"rt"},"account":{"uid":"../evil"}},
 		{"id":"c3","uid":"../evil","access_token":"at","refresh_token":"rt"},
 		{"id":"c4","uid":"ck-4","access_token":"at","refresh_token":"rt","expires_at":0,"nickname":"四号"}
-	]`))
+	]`), map[string]string{"verify": "0"})
 	if out["imported"] != float64(1) || out["skipped"] != float64(3) {
 		t.Fatalf("应导入 1 个、跳过 3 个: %v", out)
 	}

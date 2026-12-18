@@ -199,16 +199,25 @@ func (p *Panel) settleImported(it *importItem, notes *[]string) {
 		} else if claimed {
 			log.Printf("panel: import global trial %s 已领", label)
 		}
-		return
 	}
 	if a.IsEnterprise() {
-		return // 企业版签到会被上游 400 拒绝（同 loginPoll）
+		// 企业版签到会被上游 400 拒绝（同 loginPoll）；余额照查。
+	} else {
+		// 签到成功与上游「今天已签到」幂等拒绝均标记当日已签（对齐上游导入行为）。
+		if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
+			if upstream.IsAlreadyCheckin(err) {
+				p.cfg.Pool.NoteCheckinDone(a.UID)
+			} else {
+				log.Printf("panel: import checkin %s: %v", label, err)
+			}
+		} else {
+			p.cfg.Pool.NoteCheckinDone(a.UID)
+		}
 	}
-	if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
-		log.Printf("panel: import checkin %s: %v", label, err)
-	}
-	if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
+	// 到期积分明细同步（对齐上游导入：用带到期时间的明细接口，面板能展示到期分布）。
+	if rm, tt, expiring, earliestAt, earliestRemaining, err := p.cfg.Upstream.UserResourceDetailedWithExpiry(a, p.expiringSoonWindow()); err == nil {
 		p.cfg.Pool.ReenableIfCredits(a.UID, rm, tt)
+		p.cfg.Pool.SetCreditsDetailed(a.UID, rm, tt, expiring, earliestAt, earliestRemaining)
 	}
 }
 

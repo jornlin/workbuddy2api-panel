@@ -132,6 +132,7 @@ func TestImportCNBranches(t *testing.T) {
 		t.Cleanup(func() { log.SetOutput(oldLog) })
 
 		p, up, _ := newLoginPanel(t)
+		withImportRefreshStubbing(t, p, up, "u-imp2", "已签导入号")
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"今天已签到"}`))
 		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(66, 100)))
 		item := `{"auth":{"accessToken":"at-imp2","refreshToken":"rt-imp2","domain":"www.codebuddy.cn"},` +
@@ -150,6 +151,7 @@ func TestImportCNBranches(t *testing.T) {
 
 	t.Run("签到失败不误标已签", func(t *testing.T) {
 		p, up, _ := newLoginPanel(t)
+		withImportRefreshStubbing(t, p, up, "u-imp3", "失败导入号")
 		up.on(http.MethodPost, autoBillingHost, checkinPathCN, "", autoFail(400, `{"code":10001,"msg":"checkin boom"}`))
 		up.on(http.MethodPost, autoBillingHost, resourcePathCN, "", autoOK(loginResourceBody(55, 100)))
 		item := `{"auth":{"accessToken":"at-imp3","refreshToken":"rt-imp3","domain":"www.codebuddy.cn"},` +
@@ -220,8 +222,10 @@ func TestImportGlobalBranches(t *testing.T) {
 	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, checkinPathCN, "")); got != 1 {
 		t.Fatalf("国际版导入后应签到 1 次，实际 %d", got)
 	}
-	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, resourcePathGlobal, "")); got != 1 {
-		t.Fatalf("应查一次余额，实际 %d", got)
+	// 余额查询：本地导入验证（probeWorkBuddy 刷新后查一次）+ 导入结算（settleImported
+	// 用带到期明细的接口再查一次）= 2 次；上游原实现无验证流程，只查 1 次。
+	if got := len(up.requestsTo(http.MethodPost, loginGlobalHost, resourcePathGlobal, "")); got != 2 {
+		t.Fatalf("导入验证+结算共应查两次余额，实际 %d", got)
 	}
 }
 
